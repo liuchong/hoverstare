@@ -7,4 +7,4 @@
 3. 每个 spec 对应 `src/` 下同名模块；新增模块先补 spec。
 4. 里程碑的验收记录直接写在 `specs/0018-index.md` 对应小节里，
    实测发现的经验教训也记录在案（供后续里程碑参考）。
-5. 重大真实环境验证结果写入 `specs/validation-<date>.md`。
+5. 重大真实环境验证结果写入 `specs/0001-validation-<date>.md`。
