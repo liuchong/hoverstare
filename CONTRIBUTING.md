@@ -2,7 +2,7 @@
 
 Thanks for helping improve HoverStare! This guide covers the workflow and quality gates for the Rust workspace (`hoverstare` root crate + `crates/bugbot` alias crate).
 
-For architecture rules and hard constraints, see [`AGENTS.md`](AGENTS.md). For design specs, see [`specs/README.md`](specs/README.md).
+For architecture rules and hard constraints, see [`AGENTS.md`](AGENTS.md). For design specs, see [`specs/0018-index.md`](specs/0018-index.md).
 
 ## Getting started
 
@@ -44,7 +44,7 @@ scripts/verify-all.sh --full   # adds G3 dependency audit, G4 coverage, G5 secre
 scripts/tests/test-gates.sh    # self-test of the gates themselves
 ```
 
-The gate list is in [`specs/17-verification-gates.md`](specs/17-verification-gates.md):
+The gate list is in [`specs/0017-verification-gates.md`](specs/0017-verification-gates.md):
 
 | Gate | What it protects |
 |---|---|
@@ -95,7 +95,7 @@ For details on bot commands, see the [`@hoverstare` commands](README.md#hoversta
 ## Where to learn more
 
 - [`AGENTS.md`](AGENTS.md) — project background, architecture rules, and hard constraints.
-- [`specs/README.md`](specs/README.md) — design specs and milestone plan.
+- [`specs/0018-index.md`](specs/0018-index.md) — design specs and milestone plan.
 - [`README.md`](README.md) — quick start, local dry-run examples, and the `@hoverstare` command table.
 - [`docs/web-ide.md`](docs/web-ide.md) — using GitHub in the browser as the develop-mode IDE (usage + dogfood notes).
 

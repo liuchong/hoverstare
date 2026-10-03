@@ -46,7 +46,7 @@
 
 ### G2 文档结构对齐（`scripts/check-doc-structure.sh`）
 
-- 比对对象：`README.md` 与 `docs/readme/README.*.md`（六份），以及 `docs/` 下成对出现的
+- 比对对象：`0018-index.md` 与 `docs/readme/README.*.md`（六份），以及 `docs/` 下成对出现的
   多语言文档（若存在）；
 - 比对**结构而非文字**：二级标题的数量与层级序列（翻译必然不同字，结构必须同形）；
 - 起因：当前英文 README 12 条二级标题、其余五份 11 条——漂移已经发生，且没有任何检查
@@ -82,7 +82,7 @@
 
 ### G7 spec 与模块一致
 
-- `specs/` 下每个 `.md`（除 `README.md`、`validation-*.md`）必须出现在索引表中；
+- `specs/` 下每个 `.md`（除 `0018-index.md`、`validation-*.md`）必须出现在索引表中；
 - `src/` 下每个顶层模块名必须能对上某个 spec（豁免清单写进脚本）；
 - 目的：spec-first 是硬约定，缺少索引就等于没有单一事实来源。
 
@@ -168,4 +168,4 @@ G4 已在本地用真实 `cargo llvm-cov` 跑出基线与判定结果。
 
 ## 8. 里程碑
 
-M20（见 [README](README.md#里程碑计划)）。
+M20（见 [README](0018-index.md#里程碑计划)）。

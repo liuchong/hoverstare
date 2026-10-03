@@ -14,27 +14,27 @@ agentic 审查，把高置信度缺陷以行内评论发到 PR 上并跨 commit 
 
 | Spec | 模块 | 里程碑 |
 |---|---|---|
-| [00-overview.md](00-overview.md) | 总体架构、数据流、技术选型、非目标 | — |
-| [01-cli-config.md](01-cli-config.md) | CLI 子命令、配置文件、环境变量、退出码 | M1 |
-| [02-github-client.md](02-github-client.md) | GitHub REST/GraphQL 客户端 | M1 |
-| [03-diff-engine.md](03-diff-engine.md) | diff 解析、可评论行映射、过滤与截断 | M1 |
-| [04-agent-backend.md](04-agent-backend.md) | AgentBackend 抽象、Rig 实现、只读工具集、输出容错 | M1/M3 |
-| [05-review-pipeline.md](05-review-pipeline.md) | 多 pass 编排、投票聚合、verifier | M5 |
-| [06-report-publish.md](06-report-publish.md) | findings 校验、行号锚定、评论渲染、发布与降级 | M2 |
-| [07-incremental-state.md](07-incremental-state.md) | 指纹、增量审查、跨 commit 追踪、自动 resolve | M4 |
-| [08-action-packaging.md](08-action-packaging.md) | action.yml、release 构建、缓存、用户接入 | M7 |
-| [09-mention-commands.md](09-mention-commands.md) | `@hoverstare` 评论命令 | M6 |
-| [10-serve-mode.md](10-serve-mode.md) | 可选自部署 webhook 服务（零配置 hoverstare[bot]） | M8 ✅ |
-| [11-agent-dev.md](11-agent-dev.md) | Agent 开发模式：issue 驱动 + PR 循环开发（写工具、推分支、自触发、合并命令） | M11-M13 |
-| [12-permissions.md](12-permissions.md) | 细粒度权限系统：`.github/hoverstare.toml` 声明谁可用哪条命令 | M14 |
+| [0000-overview.md](0000-overview.md) | 总体架构、数据流、技术选型、非目标 | — |
+| [0001-cli-config.md](0001-cli-config.md) | CLI 子命令、配置文件、环境变量、退出码 | M1 |
+| [0002-github-client.md](0002-github-client.md) | GitHub REST/GraphQL 客户端 | M1 |
+| [0003-diff-engine.md](0003-diff-engine.md) | diff 解析、可评论行映射、过滤与截断 | M1 |
+| [0004-agent-backend.md](0004-agent-backend.md) | AgentBackend 抽象、Rig 实现、只读工具集、输出容错 | M1/M3 |
+| [0005-review-pipeline.md](0005-review-pipeline.md) | 多 pass 编排、投票聚合、verifier | M5 |
+| [0006-report-publish.md](0006-report-publish.md) | findings 校验、行号锚定、评论渲染、发布与降级 | M2 |
+| [0007-incremental-state.md](0007-incremental-state.md) | 指纹、增量审查、跨 commit 追踪、自动 resolve | M4 |
+| [0008-action-packaging.md](0008-action-packaging.md) | action.yml、release 构建、缓存、用户接入 | M7 |
+| [0009-mention-commands.md](0009-mention-commands.md) | `@hoverstare` 评论命令 | M6 |
+| [0010-serve-mode.md](0010-serve-mode.md) | 可选自部署 webhook 服务（零配置 hoverstare[bot]） | M8 ✅ |
+| [0011-agent-dev.md](0011-agent-dev.md) | Agent 开发模式：issue 驱动 + PR 循环开发（写工具、推分支、自触发、合并命令） | M11-M13 |
+| [0012-permissions.md](0012-permissions.md) | 细粒度权限系统：`.github/hoverstare.toml` 声明谁可用哪条命令 | M14 |
 | （并入 11）自驱动队列 | 任务队列状态机、claim 守卫、artifact gate、合并队列门、`queue` 命令 | M15 |
 | （并入 11/08/01）提交身份与签名、流程级 pin | coauthor/author/bot、GPG 签名、流程起始 revision 固定 | M16 |
-| [13-context-compaction.md](13-context-compaction.md) | agentic 循环的上下文压缩：阈值压缩 + 溢出恢复（自持 history） | — |
-| [14-review-unit.md](14-review-unit.md) | 审查单元与覆盖契约：确定性选择、零成本预览、覆盖账本 | M17 |
-| [15-rule-packs.md](15-rule-packs.md) | 语言规则包：按路径命中的检查要点、注入契约、`rules check` 自检 | M18 |
-| [16-output-contract.md](16-output-contract.md) | 输出契约：JSON 与 SARIF 结构化出口 | M19 |
-| [17-verification-gates.md](17-verification-gates.md) | 工程门禁：引用 pin、文档结构、依赖审计、覆盖率、密钥扫描 | M20 |
-| [validation-2026-07-18.md](validation-2026-07-18.md) | 真实环境端到端验证记录 | — |
+| [0013-context-compaction.md](0013-context-compaction.md) | agentic 循环的上下文压缩：阈值压缩 + 溢出恢复（自持 history） | — |
+| [0014-review-unit.md](0014-review-unit.md) | 审查单元与覆盖契约：确定性选择、零成本预览、覆盖账本 | M17 |
+| [0015-rule-packs.md](0015-rule-packs.md) | 语言规则包：按路径命中的检查要点、注入契约、`rules check` 自检 | M18 |
+| [0016-output-contract.md](0016-output-contract.md) | 输出契约：JSON 与 SARIF 结构化出口 | M19 |
+| [0017-verification-gates.md](0017-verification-gates.md) | 工程门禁：引用 pin、文档结构、依赖审计、覆盖率、密钥扫描 | M20 |
+| [0019-validation-2026-07-18.md](0019-validation-2026-07-18.md) | 真实环境端到端验证记录 | — |
 
 ## 里程碑计划
 
@@ -295,7 +295,7 @@ agentic 审查，把高置信度缺陷以行内评论发到 PR 上并跨 commit 
 - [x] 摘要与轮次报告呈现覆盖声明（`report_coverage`，默认开；六语言文案 + 元数据字段）
 - [x] `select_strict`：`secret-path` / `default-path` / `extension` 三类保留原因
 
-**验收**：见 [spec 14 §10](14-review-unit.md)；逐条证据见 [施工计划](../docs/dev/m17-m20-plan.md#s1--m17-审查单元与覆盖契约)。
+**验收**：见 [spec 14 §10](0014-review-unit.md)；逐条证据见 [施工计划](../docs/dev/m17-m20-plan.md#s1--m17-审查单元与覆盖契约)。
 
 ### M18 — 语言规则包 ✅ 2026-09-24 完成
 
@@ -308,7 +308,7 @@ agentic 审查，把高置信度缺陷以行内评论发到 PR 上并跨 commit 
 - [x] 初始包：rust / go / ts-js / python / ci-yaml / objc / matlab / default（含正反样例；
       objc/matlab 是 `.m` 歧义批次的两个真实候选）
 
-**验收**：见 [spec 15 §12](15-rule-packs.md)。
+**验收**：见 [spec 15 §12](0015-rule-packs.md)。
 
 ### M19 — 输出契约 ✅ 2026-09-24 完成
 
@@ -321,7 +321,7 @@ agentic 审查，把高置信度缺陷以行内评论发到 PR 上并跨 commit 
 - [x] 安全：输出不含凭据、原始 prompt、绝对路径
 - [x] usage 聚合：多 pass、verifier、reformat 与失败重试都计入（`calls` 字段）
 
-**验收**：见 [spec 16 §10](16-output-contract.md)。
+**验收**：见 [spec 16 §10](0016-output-contract.md)。
 
 ### M20 — 工程门禁 ✅ 2026-09-24 完成
 
@@ -334,10 +334,10 @@ agentic 审查，把高置信度缺陷以行内评论发到 PR 上并跨 commit 
 - [x] 密钥扫描（G5，`.gitleaks.toml`）；actionlint 同时覆盖门禁脚本自身（G6）
 - [x] spec 与模块一致性检查（G7）；`scripts/verify-all.sh` 汇总；CI 两个阻塞 job（`gates` 快集合、`gates-heavy` 重集合）
 
-**验收**：见 [spec 17 §7](17-verification-gates.md)。CI 全绿证据：commit `5c3a7cb` 的 run
+**验收**：见 [spec 17 §7](0017-verification-gates.md)。CI 全绿证据：commit `5c3a7cb` 的 run
 （`workflow-lint` / `check` / `gates` / `gates-heavy` 四个 job 全部 success）。
 
-**验收**：见 [spec 17 §7](17-verification-gates.md)。
+**验收**：见 [spec 17 §7](0017-verification-gates.md)。
 
 
 ## 测试策略

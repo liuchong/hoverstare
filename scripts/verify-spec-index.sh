@@ -2,8 +2,8 @@
 #
 # G7 (spec 17): keep specs/ and src/ in step.
 #
-#   (a) every spec file is listed in the specs/README.md index table
-#       (README.md itself and validation-*.md records are exempt);
+#   (a) every spec file is listed in the specs/0018-index.md index table
+#       (0018-index.md itself and numbered validation-*.md records are exempt);
 #   (b) every top-level src/ module declares which spec it implements, in its
 #       module doc comment. This is what makes "new module -> spec first" a
 #       machine-checked rule instead of a convention nobody verifies.
@@ -22,11 +22,11 @@ for spec in specs/*.md; do
   [ -f "$spec" ] || continue
   base="$(basename "$spec")"
   case "$base" in
-    README.md) continue ;;
-    validation-*.md) continue ;;
+    0018-index.md) continue ;;
+    [0-9][0-9][0-9][0-9]-validation-*.md) continue ;;
   esac
-  if ! grep -qF "($base)" specs/README.md; then
-    printf 'specs/README.md: missing index entry for specs/%s\n' "$base"
+  if ! grep -qF "($base)" specs/0018-index.md; then
+    printf 'specs/0018-index.md: missing index entry for specs/%s\n' "$base"
     status=1
   fi
 done

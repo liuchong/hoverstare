@@ -3,8 +3,8 @@
 The review pipeline runs the same diff in parallel review lanes, clusters the findings by location and title, and accepts only findings that receive at least two votes or pass a verifier check. This reduces false positives from the single-pass backend while keeping the same interface.
 
 > Implementation: [`src/pipeline.rs`](../src/pipeline.rs)  
-> Full specification: [`specs/05-review-pipeline.md`](../specs/05-review-pipeline.md)  
-> Underlying single-pass backend: [`specs/04-agent-backend.md`](../specs/04-agent-backend.md)
+> Full specification: [`specs/0005-review-pipeline.md`](../specs/0005-review-pipeline.md)
+> Underlying single-pass backend: [`specs/0004-agent-backend.md`](../specs/0004-agent-backend.md)
 
 The review pipeline is a false-positive reduction layer that sits on top of the single-pass agent backend. It runs the same diff through several parallel review lanes, each with a different focus, then clusters equivalent findings and votes on them.
 
@@ -113,7 +113,7 @@ The final summary text is taken from the lane that produced the most findings.
 ## See also
 
 - [`src/pipeline.rs`](../src/pipeline.rs) — the implementation.
-- [`specs/05-review-pipeline.md`](../specs/05-review-pipeline.md) — the full specification.
-- [`specs/04-agent-backend.md`](../specs/04-agent-backend.md) — the single-pass backend underneath.
+- [`specs/0005-review-pipeline.md`](../specs/0005-review-pipeline.md) — the full specification.
+- [`specs/0004-agent-backend.md`](../specs/0004-agent-backend.md) — the single-pass backend underneath.
 - [`docs/web-ide.md`](web-ide.md) — develop mode, which reuses the same agent loop
   and tool sandbox with a write-capable tool profile instead of the review lanes.

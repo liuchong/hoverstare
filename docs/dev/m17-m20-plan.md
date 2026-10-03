@@ -1,6 +1,6 @@
 # M17–M20 施工计划
 
-> 目标状态由 [`specs/14`–`17`](../../specs/README.md) 定义，落地方式由
+> 目标状态由 [`specs/14`–`17`](../../specs/0018-index.md) 定义，落地方式由
 > [`m17-m20-design.md`](m17-m20-design.md) 定义，本文定义**怎么排、谁依赖谁、怎么验收**。
 > 冲突时以 spec 为准；实现中发现 spec 不成立，先改 spec 再改代码。
 
@@ -23,7 +23,7 @@ cargo test --workspace 与 scripts/verify-all.sh，并单独提交（Conventiona
 文档（specs / docs / AGENTS.md 运维经验）与实现同步；不做任何发布
 （不打 tag、不 cargo publish、不建 Release、不推 Marketplace）。
 
-完成定义：specs/14–17 的 §验收全部满足，specs/README.md 的 M17–M20 勾选完成，CI 全绿。
+完成定义：specs/14–17 的 §验收全部满足，specs/0018-index.md 的 M17–M20 勾选完成，CI 全绿。
 ```
 
 ## 1. 批次、依赖与估时
@@ -292,7 +292,7 @@ SelectOptions / 成组）、`--preview`（人类可读 + JSON）、覆盖声明�
 - **回滚**：按任务 revert（代码与其同批文档一起回）；spec 不回滚——它是目标状态，
   若目标变化就改 spec 而不是恢复旧 spec；
 - **进度登记**：每完成一个任务就在本文表格的任务号前打 `✅`（`| ✅ T20.1 |`）；
-  里程碑**整体**完成（该 spec 的 §验收逐条通过）后才勾选 `specs/README.md` 的对应条目。
+  里程碑**整体**完成（该 spec 的 §验收逐条通过）后才勾选 `specs/0018-index.md` 的对应条目。
 
 ## 7. 风险登记
 
@@ -310,6 +310,6 @@ SelectOptions / 成组）、`--preview`（人类可读 + JSON）、覆盖声明�
 1. `specs/14`–`17` 的 §验收 全部满足，可逐条指出证据（测试名 / 日志 / 真实 PR 记录）；
 2. `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、
    `cargo test --workspace`、`scripts/verify-all.sh --full` 全绿；
-3. `specs/README.md` 的 M17–M20 全部勾选，本计划表格状态列更新；
+3. `specs/0018-index.md` 的 M17–M20 全部勾选，本计划表格状态列更新；
 4. 文档与实现无漂移：spec、`docs/DESIGN.md`、`docs/threat-model.md`、AGENTS.md 运维经验同步；
 5. 无任何发布动作，工作区干净、提交已推送。

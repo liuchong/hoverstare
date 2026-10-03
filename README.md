@@ -401,7 +401,7 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt
 ```
 
-Specs and the milestone plan live in [`specs/`](specs/README.md) — the single
+Specs and the milestone plan live in [`specs/`](specs/0018-index.md) — the single
 source of truth for design decisions.
 
 ## Contributing

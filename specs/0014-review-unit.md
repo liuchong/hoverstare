@@ -56,7 +56,7 @@ ReviewUnit {
 
 | 规则 | 例子 | 判定 |
 |---|---|---|
-| 语言/地区变体 | `README.md` + `README.zh-CN.md` + `README.ru.md` | 去掉 `.<lang>` / `_<lang>` / `-<lang>` 后缀后同名同扩展名 |
+| 语言/地区变体 | `0018-index.md` + `README.zh-CN.md` + `README.ru.md` | 去掉 `.<lang>` / `_<lang>` / `-<lang>` 后缀后同名同扩展名 |
 | 迁移方向对 | `001_init.up.sql` + `001_init.down.sql` | 扩展名前带 `.up` / `.down`（或 `_up` / `_down`） |
 | 测试伴随文件 | `store.rs` + `store_test.rs` | 前缀相同、以 `_test` / `.test` / `_spec` 结尾且扩展名相同 |
 
@@ -64,7 +64,7 @@ ReviewUnit {
 - 成组后的 `unit_id` 由**组键**派生（`changeset:group:{目录}/{去后缀主名}.{扩展名}`），
   而**不是**由成员路径派生——这样加入或移除一个变体都不会改动既有 unit 的身份。
   （实测教训：最初用"成员中字典序最小者"派生，加入 `README.ja.md` 就让组 id 从
-  `group:README.md` 变成了 `group:README.ja.md`，同一个组在两次运行里换了身份；
+  `group:0018-index.md` 变成了 `group:README.ja.md`，同一个组在两次运行里换了身份；
   单测 `grouping_merges_locale_variants_with_a_stable_id` 就是为这件事写的。）
 - `unit_fp` = 成员按路径排序后逐段折叠的内容指纹；
 - **成组只影响派发与记账粒度，不改变 findings 的路径与行号语义**（findings 永远挂在具体文件上）；
@@ -272,4 +272,4 @@ spec 01），但**不允许静默**：单元级失败必须显式出现在报告
 
 ## 11. 里程碑
 
-M17（见 [README 的里程碑计划](README.md#里程碑计划)）。
+M17（见 [README 的里程碑计划](0018-index.md#里程碑计划)）。

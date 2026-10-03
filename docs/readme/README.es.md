@@ -328,7 +328,7 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt
 ```
 
-Las specs y el plan de hitos están en [`specs/`](../../specs/README.md) — la fuente
+Las specs y el plan de hitos están en [`specs/`](../../specs/0018-index.md) — la fuente
 única de verdad para las decisiones de diseño.
 
 ## Contribuir

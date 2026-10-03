@@ -1,7 +1,7 @@
 # AGENTS.md — HoverStare 项目 Agent 指南
 
 > 给后续维护本项目的代码 agent：本文是项目背景、架构决策、硬性约定与运维经验的
-> 单一事实来源。模块级设计细节见 [`specs/`](specs/README.md)；本文负责"为什么这么设计"。
+> 单一事实来源。模块级设计细节见 [`specs/`](specs/0018-index.md)；本文负责"为什么这么设计"。
 
 ## 1. 项目是什么
 
@@ -29,9 +29,9 @@ IDE：issue 里调查/讨论/计划，`@hoverstare go` 后拉分支实现并开 
    其他 Rust agent 框架后的折中）。
 3. **spike 验证**：先写探针验证 rig 接 Kimi Code 端点（自定义 base_url +
    tool_use + 并发），6/6 通过后才开工（`spikes/rig-kimi-probe`）。
-4. **M1–M7 里程碑**（全部完成，详见 `specs/README.md` 验收记录）：
+4. **M1–M7 里程碑**（全部完成，详见 `specs/0018-index.md` 验收记录）：
    骨架 → 健壮性 → agentic 循环 → 增量追踪 → 多 pass 投票 → @命令 → 发布打包。
-5. **真实环境验证**（`specs/validation-2026-07-18.md`）：演示 PR 全流程通过——
+5. **真实环境验证**（`specs/0019-validation-2026-07-18.md`）：演示 PR 全流程通过——
    精确行内评论、增量审查、resolve 降级、@命令、action 分发路径。
 6. **发布与改名**：先以 bugbot 发布 crates v0.0.1；Marketplace 因名字冲突
    （GitHub 已有同名用户）改名 **HoverStare**，全项目彻底改名；
@@ -258,7 +258,7 @@ cargo fmt && cargo clippy --workspace --all-targets -- -D warnings
     冲突会**静默掐掉 CI**（开发轮已先合并 base，见 #24），以及 `.git/` 不给模型读
     （见 #16）——遇到"什么都没发生"先对照这两条。
 33. **流程级 pin 与提交身份约定**：两条 dogfood 欠账，代码已上线，文档见
-    `specs/08-action-packaging.md` 的 dogfood/pin 小节。用途：**一条流程（issue → go → PR）
+    `specs/0008-action-packaging.md` 的 dogfood/pin 小节。用途：**一条流程（issue → go → PR）
     从头到尾钉在同一个 revision 上**（`go` 时把当时的默认分支 revision 写成
     `<!-- hoverstare-pin: <sha> -->` 存进 PR body，后续每轮都构建它，同一版本还命中按 sha
     的缓存 `pin-<commit>`），以及**提交归到人头上、bot 只做 co-author**

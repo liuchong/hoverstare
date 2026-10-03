@@ -323,7 +323,7 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt
 ```
 
-设计文档与里程碑计划见 [`specs/`](../../specs/README.md)——设计决策的单一事实来源。
+设计文档与里程碑计划见 [`specs/`](../../specs/0018-index.md)——设计决策的单一事实来源。
 
 ## 贡献
 

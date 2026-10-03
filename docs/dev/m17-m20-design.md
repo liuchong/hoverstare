@@ -72,7 +72,7 @@ failure_note（失败注记带覆盖）           src/orchestrator.rs:55
 | 16 | `src/output.rs` | `src/cli.rs`、`src/findings.rs`、`src/pipeline.rs`、`src/i18n.rs` |
 | 17 | `scripts/verify-action-pins.sh`、`scripts/check-doc-structure.sh`、`scripts/verify-spec-index.sh`、`scripts/verify-all.sh`、`deny.toml`、`scripts/coverage-baseline.txt`、`.gitleaks.toml` | `.github/workflows/ci.yml`、`action.yml` + 四个 workflow（pin）、六份 README（结构对齐） |
 
-原则：**一个 spec 对应一个 `src/` 顶层模块**（specs/README.md 开发约定）；新增模块先补 spec。
+原则：**一个 spec 对应一个 `src/` 顶层模块**（specs/0018-index.md 开发约定）；新增模块先补 spec。
 
 ## 2. spec 14：审查单元与覆盖契约
 
