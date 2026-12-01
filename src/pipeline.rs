@@ -217,6 +217,7 @@ pub async fn run_with_passes(
             let pass_cfg = &pass_backends[i % pass_backends.len()];
             single_shot(
                 pass_cfg,
+                reformat_target,
                 cfg,
                 parsed,
                 diff_text,
@@ -504,6 +505,19 @@ Rejection requires evidence; when in doubt, keep the finding.
 Your final reply MUST be exactly one JSON object: {"verdict": "confirmed|rejected", "confidence": 0.0-1.0, "reason": "one-line reason"}.
 No prose, no markdown fences. Begin with `{` and end with `}`."#;
 
+fn verify_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "required": ["verdict", "confidence", "reason"],
+        "additionalProperties": false,
+        "properties": {
+            "verdict": { "type": "string", "enum": ["confirmed", "rejected"] },
+            "confidence": { "type": "number" },
+            "reason": { "type": "string" }
+        }
+    })
+}
+
 async fn verify_finding(
     pass: &PipelinePass<'_>,
     cfg: &Config,
@@ -541,7 +555,7 @@ async fn verify_finding(
         task_kind: TaskKind::Review,
         workspace: opts.workspace.clone(),
         base_ref: opts.base_ref.clone(),
-        output_schema: None,
+        output_schema: Some(verify_schema()),
         session_context: None,
         ci_budget: opts.ci_budget.clone(),
     };
@@ -625,11 +639,13 @@ async fn build_rules_block(
     block
 }
 
-/// Single analysis call (no retries, for multi-pass use; the focus paragraph is
-/// appended to the system prompt)
+/// Single analysis call (no full-loop retries, for multi-pass use; the focus
+/// paragraph is appended to the system prompt, and parse failures fall back to
+/// the reformat pass when non-empty output was produced).
 #[allow(clippy::too_many_arguments)]
 async fn single_shot(
     pass: &PipelinePass<'_>,
+    reformat_pass: &PipelinePass<'_>,
     cfg: &Config,
     parsed: &ParsedDiff,
     diff_text: &str,
@@ -662,14 +678,29 @@ async fn single_shot(
         session_context: opts.session_context.clone(),
         ci_budget: opts.ci_budget.clone(),
     };
-    let run = pass.backend.review(req).await?;
+    let mut run = pass.backend.review(req).await?;
     tracing::debug!(
         "raw model output ({} chars): {:.2000}",
         run.raw_output.len(),
         run.raw_output
     );
-    let analysis = findings::parse_analysis(&run.raw_output).map_err(|e| anyhow::anyhow!("{e}"))?;
-    Ok((analysis, run))
+    match findings::parse_analysis(&run.raw_output) {
+        Ok(analysis) => Ok((analysis, run)),
+        Err(e) => {
+            tracing::warn!("single-shot output parsing failed: {e}");
+            if !run.raw_output.trim().is_empty() {
+                match reformat_with_pass(reformat_pass, cfg, &run.raw_output, opts).await {
+                    Ok((analysis, reformat_usage)) => {
+                        run.usage.add(reformat_usage);
+                        tracing::info!("single-shot reformat pass recovered successfully");
+                        return Ok((analysis, run));
+                    }
+                    Err(e2) => tracing::warn!("single-shot reformat pass failed: {e2}"),
+                }
+            }
+            Err(anyhow::anyhow!("{e}"))
+        }
+    }
 }
 
 /// Fault-tolerance pipeline (spec 04): analyze -> parse failure -> reformat
@@ -1437,5 +1468,69 @@ mod tests {
         );
         assert_eq!(usage.input_tokens, 100 * usage.calls as u64);
         assert_eq!(usage.cached_input_tokens, 50 * usage.calls as u64);
+    }
+
+    #[tokio::test]
+    async fn single_shot_recovers_malformed_json_via_reformat_and_verifier_gets_schema() {
+        struct SchemaInspectBackend {
+            calls: AtomicUsize,
+            verifier_had_schema: Mutex<bool>,
+        }
+
+        #[async_trait::async_trait]
+        impl AgentBackend for SchemaInspectBackend {
+            async fn review(&self, req: ReviewRequest) -> Result<ReviewRun, AgentError> {
+                if req.system_prompt.contains("code-review verifier") {
+                    *self.verifier_had_schema.lock().unwrap() = req
+                        .output_schema
+                        .as_ref()
+                        .and_then(|s| s.get("required"))
+                        .and_then(|v| v.as_array())
+                        .is_some_and(|arr| arr.iter().any(|k| k == "verdict"));
+                    return Ok(ReviewRun {
+                        raw_output: r#"{"verdict":"confirmed","confidence":0.95,"reason":"valid"}"#
+                            .to_string(),
+                        usage: fake_usage(),
+                        ..Default::default()
+                    });
+                }
+                if req.task_kind == TaskKind::Reformat {
+                    return Ok(ReviewRun {
+                        raw_output: r#"{"findings":[{"file":"a.rs","line":2,"severity":"high","title":"recovered bug","description":"d"}],"summary":"reformatted"}"#.to_string(),
+                        usage: fake_usage(),
+                        ..Default::default()
+                    });
+                }
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                // Truncated JSON simulates what caused single-shot parse failure before reformat recovery.
+                Ok(ReviewRun {
+                    raw_output: r#"{"findings":[{"file":"a.rs","line":2,"title":"broken"#
+                        .to_string(),
+                    usage: fake_usage(),
+                    ..Default::default()
+                })
+            }
+        }
+
+        let (parsed, text) = diff_input(5);
+        let backend = SchemaInspectBackend {
+            calls: AtomicUsize::new(0),
+            verifier_had_schema: Mutex::new(false),
+        };
+        let outcome = run(
+            &backend,
+            &cfg(),
+            &parsed,
+            &text,
+            &[],
+            &shared(),
+            &mode(),
+            &ins(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.analysis.findings.len(), 1);
+        assert_eq!(outcome.analysis.findings[0].title, "recovered bug");
+        assert!(*backend.verifier_had_schema.lock().unwrap());
     }
 }
