@@ -614,7 +614,8 @@ async fn do_explain(
             "explain reply posted",
         );
     }
-    let body = format!("{}\n\n{text}", T::new(cfg.language).explain_header());
+    let clean_text = crate::sanitize::model_text(&text);
+    let body = format!("{}\n\n{clean_text}", T::new(cfg.language).explain_header());
     // With in_reply_to_id the reply stays in the original thread (REST replies
     // endpoint); otherwise fall back to a PR conversation comment (spec 09)
     match thread_parent {
@@ -623,8 +624,7 @@ async fn do_explain(
                 .await?;
         }
         None => {
-            gh.create_issue_comment(repo, ev.pr_number, &crate::sanitize::model_text(&body))
-                .await?;
+            gh.create_issue_comment(repo, ev.pr_number, &body).await?;
         }
     }
     Ok("explain replied".to_string())

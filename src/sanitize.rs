@@ -8,10 +8,12 @@
 //! fed back to the next round as context.
 
 /// Marker of the alternate dialect a model uses when it writes a tool call
-/// as text: the provider's DSML tags, whose separators are FULLWIDTH VERTICAL
-/// LINE (U+FF5C) rather than ASCII. Anything between two of those pipes and the
-/// tag name (`invoke`, `parameter`, `tool_calls`, a tool name) is markup too.
-const DSML_MARKER: &str = "\u{ff5c}\u{ff5c}DSML\u{ff5c}\u{ff5c}";
+/// as text: the provider's DSML tags, whose separators are one or more
+/// FULLWIDTH VERTICAL LINE (U+FF5C) rather than ASCII. Anything between those
+/// pipes and the tag name (`calls`, `invoke`, `parameter`, `tool_calls`, etc.)
+/// is markup too.
+const DSML_CORE: &str = "\u{ff5c}DSML\u{ff5c}";
+const FULLWIDTH_PIPE: char = '\u{ff5c}';
 /// The characters that wrap a tag in that dialect, as escaped constants so this
 /// source file never contains the raw sequence.
 const TAG_OPEN: char = '\u{3c}';
@@ -135,49 +137,103 @@ pub fn model_text(text: &str) -> String {
 /// Remove every DSML tag: the opening tag, its parameters and the closing tag.
 ///
 /// The dialect carries its own names, and its closing tag repeats the opening
-/// name, so the block is recognisable without knowing the tool's schema.
+/// name, so the block is recognisable without knowing the tool's schema. Handles
+/// both single-pipe (`\u{ff5c}DSML\u{ff5c}`) and multi-pipe dialects as well as
+/// optional horizontal whitespace before the tag name.
 fn strip_dsml(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    loop {
-        let Some(open) = rest.find(DSML_MARKER) else {
-            out.push_str(rest);
-            break;
+    while let Some(core_pos) = rest.find(DSML_CORE) {
+        let mut marker_start = core_pos;
+        while rest[..marker_start].ends_with(FULLWIDTH_PIPE) {
+            marker_start -= FULLWIDTH_PIPE.len_utf8();
+        }
+        let mut marker_end = core_pos + DSML_CORE.len();
+        while rest[marker_end..].starts_with(FULLWIDTH_PIPE) {
+            marker_end += FULLWIDTH_PIPE.len_utf8();
+        }
+        // A tag's opening angle bracket sits right before the marker; it leaves
+        // with the block.
+        let cut_start = if rest[..marker_start].ends_with(TAG_OPEN) {
+            marker_start - TAG_OPEN.len_utf8()
+        } else {
+            marker_start
         };
-        let Some(name_start) = rest[open + DSML_MARKER.len()..]
-            .find(char::is_alphabetic)
-            .map(|offset| open + DSML_MARKER.len() + offset)
-        else {
-            out.push_str(&rest[..open]);
-            rest = &rest[open + DSML_MARKER.len()..];
+        let after_marker = &rest[marker_end..];
+        let trimmed = after_marker.trim_start_matches([' ', '\t']);
+        let name_start = marker_end + (after_marker.len() - trimmed.len());
+        if !rest[name_start..]
+            .chars()
+            .next()
+            .is_some_and(char::is_alphabetic)
+        {
+            out.push_str(&rest[..cut_start]);
+            rest = after_marker;
             continue;
-        };
+        }
         let Some(name_end) = rest[name_start..]
             .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
             .map(|offset| name_start + offset)
         else {
-            out.push_str(&rest[..open]);
-            break;
+            out.push_str(&rest[..cut_start]);
+            return out;
         };
         let name = &rest[name_start..name_end];
-        // A tag's opening angle bracket sits right before the marker; it leaves
-        // with the block.
-        let cut_start = if rest[..open].ends_with(TAG_OPEN) {
-            open - TAG_OPEN.len_utf8()
-        } else {
-            open
-        };
         out.push_str(&rest[..cut_start]);
         // Everything from the opening tag's `<` up to and including its closing
         // tag is markup. An unclosed block runs to the end of the text.
         let after_open = &rest[cut_start..];
-        let close = format!("{TAG_SLASH}{DSML_MARKER}{name}{TAG_CLOSE}");
-        match after_open.find(&close) {
-            Some(end) => rest = &after_open[end + close.len()..],
-            None => break,
+        match find_dsml_close(after_open, name) {
+            Some(end) => rest = &after_open[end..],
+            None => return out,
         }
     }
+    out.push_str(rest);
     out
+}
+
+fn find_dsml_close(haystack: &str, name: &str) -> Option<usize> {
+    let close_prefix = [TAG_OPEN, TAG_SLASH];
+    let close_prefix_str: String = close_prefix.iter().collect();
+    let mut offset = 0usize;
+    while let Some(rel) = haystack[offset..].find(&close_prefix_str) {
+        let start = offset + rel;
+        let mut cursor = &haystack[start + close_prefix_str.len()..];
+        let mut leading_pipes = 0usize;
+        while let Some(next) = cursor.strip_prefix(FULLWIDTH_PIPE) {
+            leading_pipes += 1;
+            cursor = next;
+        }
+        if leading_pipes == 0 {
+            offset = start + close_prefix_str.len();
+            continue;
+        }
+        let Some(after_dsml) = cursor.strip_prefix("DSML") else {
+            offset = start + close_prefix_str.len();
+            continue;
+        };
+        cursor = after_dsml;
+        let mut trailing_pipes = 0usize;
+        while let Some(next) = cursor.strip_prefix(FULLWIDTH_PIPE) {
+            trailing_pipes += 1;
+            cursor = next;
+        }
+        if trailing_pipes == 0 {
+            offset = start + close_prefix_str.len();
+            continue;
+        }
+        cursor = cursor.trim_start_matches([' ', '\t']);
+        let Some(after_name) = cursor.strip_prefix(name) else {
+            offset = start + close_prefix_str.len();
+            continue;
+        };
+        cursor = after_name.trim_start_matches([' ', '\t']);
+        if let Some(after_close) = cursor.strip_prefix(TAG_CLOSE) {
+            return Some(haystack.len() - after_close.len());
+        }
+        offset = start + close_prefix_str.len();
+    }
+    None
 }
 
 /// Remove every plain-XML tool block, and an unclosed opening tag's tail.
@@ -274,6 +330,32 @@ mod tests {
         let clean = model_text(&raw);
         assert!(clean.starts_with("真话在前。"));
         assert!(!clean.contains("DSML"));
+    }
+
+    #[test]
+    fn single_pipe_dsml_with_space_before_tag_name_is_removed() {
+        let lt = '\u{3c}';
+        let gt = '\u{3e}';
+        let slash = '\u{2f}';
+        let pipe = "\u{ff5c}DSML\u{ff5c}";
+        let pure = format!(
+            "{lt}{pipe} calls{gt}\n{lt}{pipe} invoke name=\"grep\"{gt}\n\
+             {lt}{pipe} parameter name=\"pattern\"{gt}foo{lt}{slash}{pipe} parameter{gt}\n\
+             {lt}{slash}{pipe} invoke{gt}\n{lt}{slash}{pipe} calls{gt}\n"
+        );
+        assert_eq!(model_text(&pure), EMPTY_SUMMARY);
+
+        let mixed = format!("说明在前面。\n\n{pure}\n说明在后面。");
+        let clean = model_text(&mixed);
+        assert!(clean.contains("说明在前面。"));
+        assert!(clean.contains("说明在后面。"));
+        assert!(!clean.contains("DSML"));
+        assert!(!clean.contains("grep"));
+
+        let unclosed =
+            format!("保留这段话。\n{lt}{pipe} calls{gt}\n{lt}{pipe} invoke name=\"glob\"");
+        let clean_unclosed = model_text(&unclosed);
+        assert_eq!(clean_unclosed, "保留这段话。");
     }
 
     #[test]
