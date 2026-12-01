@@ -191,6 +191,18 @@ impl AgentFactory {
             route.engine = EngineKind::Builtin;
         }
 
+        tracing::info!(
+            "resolved agent route: stage={stage:?} engine={} provider={} model={} protocol={}",
+            route.engine.as_str(),
+            route.primary.profile.name,
+            if is_reformat {
+                &route.effective_reformat_model
+            } else {
+                &route.effective_model
+            },
+            route.primary.profile.protocol.as_str()
+        );
+
         let profiles = route.profiles();
         let backend: Arc<dyn AgentBackend> = match route.engine {
             EngineKind::Builtin => Arc::new(BuiltinBackend::from_profiles(

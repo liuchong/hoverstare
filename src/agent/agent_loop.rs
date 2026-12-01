@@ -468,11 +468,18 @@ impl AgentLoop {
                                 warn!(
                                     "model answered with tool markup instead of text; asking for prose"
                                 );
+                                let note = if menu.is_empty() {
+                                    "[note] that was a tool call written as text, not an \
+                                     answer. Tools are not available for this reply. Answer \
+                                     now in plain prose with what you already have."
+                                } else {
+                                    "[note] that was a tool call written as text, not a \
+                                     structured tool call or answer. Do not write tool markup in \
+                                     prose; either call tools via the structured tool-calling \
+                                     API or answer now in plain prose with what you already have."
+                                };
                                 items.push(ConversationItem::User {
-                                    text: "[note] that was a tool call written as text, not an \
-                                           answer. Tools are not available for this reply. Answer \
-                                           now in plain prose with what you already have."
-                                        .to_string(),
+                                    text: note.to_string(),
                                 });
                                 continue;
                             }
@@ -1385,6 +1392,36 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(run.raw_output, "final");
+    }
+
+    #[tokio::test]
+    async fn single_pipe_dsml_calls_dialect_is_rejected_and_retried() {
+        let (_dir, shared) = two_file_workspace();
+        let lt = '\u{3c}';
+        let gt = '\u{3e}';
+        let slash = '\u{2f}';
+        let pipe = "\u{ff5c}DSML\u{ff5c}";
+        let markup = format!(
+            "{lt}{pipe} calls{gt}\n{lt}{pipe} invoke name=\"grep\"{gt}\n\
+             {lt}{slash}{pipe} invoke{gt}\n{lt}{slash}{pipe} calls{gt}"
+        );
+        let counter = Arc::new(AtomicUsize::new(0));
+        let client = ScriptedClient::new(vec![scripted(move |_index, _call| {
+            if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Ok(reply(&markup));
+            }
+            Ok(reply("plain prose explanation"))
+        })]);
+        let run = loop_with(client.clone(), 100_000)
+            .review(request(Some(shared), 8))
+            .await
+            .unwrap();
+        assert_eq!(run.raw_output, "plain prose explanation");
+        let second = &client.calls()[1];
+        assert!(second.messages.iter().any(|item| matches!(
+            item,
+            ConversationItem::User { text } if text.contains("structured tool-calling API")
+        )));
     }
 
     #[tokio::test]
