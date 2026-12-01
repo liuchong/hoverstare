@@ -3,10 +3,10 @@
 The review pipeline runs the same diff in parallel review lanes, clusters the findings by location and title, and accepts only findings that receive at least two votes or pass a verifier check. This reduces false positives from the single-pass backend while keeping the same interface.
 
 > Implementation: [`src/pipeline.rs`](../src/pipeline.rs)  
-> Full specification: [`specs/0005-review-pipeline.md`](../specs/0005-review-pipeline.md)
-> Underlying single-pass backend: [`specs/0004-agent-backend.md`](../specs/0004-agent-backend.md)
+> Full specification: [`specs/0005-review-pipeline.md`](../specs/0005-review-pipeline.md)  
+> Heterogeneous passes & routing: [`specs/0020-provider-routing.md`](../specs/0020-provider-routing.md) · [`docs/guide/04-features-deep-dive.md`](guide/04-features-deep-dive.md)
 
-The review pipeline is a false-positive reduction layer that sits on top of the single-pass agent backend. It runs the same diff through several parallel review lanes, each with a different focus, then clusters equivalent findings and votes on them.
+The review pipeline is a false-positive reduction layer that sits on top of the single-pass agent backend (which may be the built-in `NativeChatClient` or any plugged-in external CLI engine routed via `AgentFactory`). It runs the same diff through several parallel review lanes, each with a different focus (and optionally heterogeneous `engine@provider` targets via `routing.review_passes`), then clusters equivalent findings and votes on them.
 
 ```
 diff + context
@@ -23,12 +23,12 @@ diff + context
          ▼
        vote
     ├─ >=2 votes ──► accepted
-    └─ 1 vote ──────► verifier ──► accepted / dropped
+    └─ 1 vote ──────► verifier (verify_schema) ──► accepted / dropped
 ```
 
-## Lanes
+## Lanes & Heterogeneous `review_passes`
 
-Each lane is a parallel call to the single-pass backend. They share the same system-prompt skeleton; only the appended `[FOCUS OF THIS PASS]` paragraph and the temperature differ.
+By default, each lane runs on the resolved `Review` route with a tailored `[FOCUS OF THIS PASS]` paragraph and temperature:
 
 | Pass | Focus | Temperature |
 |---|---|---|
@@ -36,7 +36,9 @@ Each lane is a parallel call to the single-pass backend. They share the same sys
 | 2 | Concurrency & resources: races, deadlocks, leaks, lifetimes | 0.4 |
 | 3 | Security & boundaries: injection, privilege escalation, input validation, integer overflow | 0.6 |
 
-Lanes run concurrently with `join_all`. A single lane failure does not stop the others, but if every lane fails the whole run fails.
+When `.github/hoverstare.toml` defines `[routing].review_passes` (up to `3` targets, e.g. `["builtin@cc-ds", "claude@cc-ds", "codex@cc-ds"]`) and no explicit CLI/`--with`/env/`hoverstare-route` override is active, each lane instantiates its own heterogeneous engine/provider backend via `AgentFactory::build_review_passes`.
+
+Lanes run concurrently with `join_all`. A single lane failure does not stop the others, but if every lane fails the whole run fails. If a lane returns malformed non-empty output that fails JSON parsing, `single_shot` invokes `reformat_with_pass` (using the resolved `Reformat` profile) to recover structured findings before clustering.
 
 ## Degradation rules
 
@@ -79,7 +81,7 @@ A cluster’s vote count is the number of distinct passes that contributed a fin
 
 ## Verifier
 
-The verifier re-checks each single-vote finding with a separate, tool-backed review call. It receives the finding JSON and the relevant diff section and must decide whether it is a real, triggerable defect.
+The verifier re-checks each single-vote finding with a separate, tool-backed review call passing `Some(verify_schema())` so heterogeneous external backends adhere strictly to JSON schema output. It receives the finding JSON and the relevant diff section and must decide whether it is a real, triggerable defect.
 
 The verifier must return exactly one JSON object of this shape:
 
@@ -87,7 +89,7 @@ The verifier must return exactly one JSON object of this shape:
 { "verdict": "confirmed", "confidence": 0.6, "reason": "..." }
 ```
 
-Only `verdict == "confirmed"` with `confidence >= 0.6` is accepted. Anything else — `rejected`, a parse failure, a timeout, or a backend error — is treated as rejected and the finding is dropped.
+Only `verdict == "confirmed"` with `confidence >= 0.6` is accepted. Anything else — `rejected`, a parse failure (after optional `reformat_with_pass`), a timeout, or a backend error — is treated as rejected and the finding is dropped.
 
 Verifier constraints:
 
@@ -113,7 +115,7 @@ The final summary text is taken from the lane that produced the most findings.
 ## See also
 
 - [`src/pipeline.rs`](../src/pipeline.rs) — the implementation.
-- [`specs/0005-review-pipeline.md`](../specs/0005-review-pipeline.md) — the full specification.
+- [`docs/guide/README.md`](guide/README.md) — progressive 7-chapter HoverStare handbook.
+- [`specs/0005-review-pipeline.md`](../specs/0005-review-pipeline.md) — the full pipeline specification.
 - [`specs/0004-agent-backend.md`](../specs/0004-agent-backend.md) — the single-pass backend underneath.
-- [`docs/web-ide.md`](web-ide.md) — develop mode, which reuses the same agent loop
-  and tool sandbox with a write-capable tool profile instead of the review lanes.
+- [`docs/web-ide.md`](web-ide.md) — develop mode, which reuses the same agent loop and tool sandbox with a write-capable tool profile instead of the review lanes.

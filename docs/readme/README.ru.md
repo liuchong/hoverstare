@@ -1,13 +1,15 @@
 <p align="center">
-  <img src=".github/assets/logo.svg" width="128" alt="hoverstare logo" />
+  <img src="../../.github/assets/logo.svg" width="128" alt="hoverstare logo" />
   <h1 align="center">HoverStare</h1>
   <p align="center">
-    <b>ИИ-ревью кода, которое действительно читает ваш репозиторий.</b>
+    <b>AI-ревью кода, которое действительно читает репозиторий — и разрабатывает прямо в ветке PR.</b>
   </p>
   <p align="center">
-    <i>Название — от гэга из фильма Стивена Чоу «凌空瞪»: отделённый от тела глаз, парящий в воздухе и пристально смотрящий на вас.</i>
+    <i>Название вдохновлено гэгом Стивена Чоу — пристальным взглядом парящего глаза над вашим кодом.</i>
   </p>
   <p align="center">
+    <a href="https://liuchong.org/hoverstare/"><img src="https://img.shields.io/badge/docs-GitHub%20Pages-1a7f37" alt="Website & Pages" /></a>
+    <a href="../../docs/guide/README.md"><img src="https://img.shields.io/badge/handbook-7--Chapter%20Guide-0f5c28" alt="Handbook" /></a>
     <a href="https://github.com/liuchong/hoverstare/actions/workflows/ci.yml"><img src="https://github.com/liuchong/hoverstare/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <a href="https://github.com/liuchong/hoverstare/releases"><img src="https://img.shields.io/github/v/release/liuchong/hoverstare" alt="release" /></a>
     <a href="https://crates.io/crates/hoverstare"><img src="https://img.shields.io/crates/v/hoverstare" alt="crates.io" /></a>
@@ -25,61 +27,39 @@
 
 <br/>
 
-HoverStare — это ИИ-бот для код-ревью пул-реквестов GitHub, написанный на Rust и
-поставляемый как единый статический бинарник, работающий как GitHub Action.
-Вместо того чтобы отправить diff модели за один проход, ревьюер **читает ваш
-репозиторий, как это сделал бы человек** — открывает файлы с контекстом, ищет
-места вызова через grep, сравнивает с базовой веткой — и только потом делает
-выводы. Многопроходное голосование и независимый верификатор снижают число
-ложных срабатываний, а каждая найденная проблема отслеживается между коммитами
-до её исправления.
+HoverStare — агент ревью кода и диалоговой разработки для GitHub, написанный на Rust и поставляемый одним статическим бинарным файлом. Вместо однократной передачи голого diff он изучает репозиторий инструментами только для чтения, проводит параллельное голосование с независимым верификатором и отслеживает замечания по отпечаткам до полного исправления.
+
+---
 
 ## Почему HoverStare?
 
-- 🔍 **Понимает репозиторий, а не только diff.** У модели есть набор
-  read-only инструментов (`read_file` / `grep` / `glob` / `show_base_file`),
-  и она проверяет подозрения перед отчётом. Находит баги *за пределами* diff —
-  например, когда изменённая функция ломает вызывающий её код в других файлах.
-- 🗳️ **Многопроходное голосование + верификатор.** Три независимых прохода
-  (корректность / конкурентность / безопасность) голосуют по находкам;
-  находки с одним голосом проходят независимую проверку с доступом к инструментам.
-- 📌 **Точные встроенные комментарии.** Номера строк проверяются по реальному
-  diff и привязываются к ближайшей допустимой строке — комментарии попадают
-  именно туда, где находится баг.
-- 🔁 **Инкрементальные ревью.** После пуша исправления HoverStare проверяет только
-  дельту, отмечает исправленные находки как resolved (или оставляет
-  «✅ исправление подтверждено») и никогда не повторяется.
-- 🛡️ **Fail-open по дизайну.** Сетевые сбои, рейт-лимиты или нестабильная
-  модель никогда не заблокируют ваш CI.
-- 🔑 **BYOK.** Свой ключ: Anthropic или любой OpenAI-совместимый endpoint
-  (Kimi, DeepSeek, OpenRouter, …). Код идёт напрямую к вашему провайдеру.
+- 🔍 **Контекст репозитория.** Инструменты `read_file`, `grep`, `glob`, `list_dir`, `show_base_file`, `git_log` проверяют вызовы и контракты за пределами diff.
+- 🗳️ **Многопроходное голосование + верификатор.** Параллельные проходы объединяются по сходству, а одиночные замечания проверяются верификатором со схемой JSON (`confidence >= 0.6`).
+- 📌 **Точные инкрементальные комментарии.** Строки привязываются к якорям diff, а исправленные ветки автоматически закрываются или отмечаются подтверждением.
+- 🔌 **6 движков и переключение провайдеров.** Свободно сочетайте `builtin`, `claude`, `codex`, `agy`, `opencode`, `pi` через встроенный Loopback Relay (`127.0.0.1:0`) и пресеты `[providers.*]`.
+- 🛠️ **Режим разработки Issue → PR.** Обсуждение в Issue, `@hoverstare go`, очередь задач в PR, GPG-подпись и `@hoverstare merge`.
+- 🛡️ **Отказоустойчивость по умолчанию.** Ошибки конфигурации завершаются сразу (`exit 1`), сетевые сбои LLM не ломают CI (`exit 0`), внешние CLI изолируются через `env_clear()`.
+
+---
 
 ## Как это работает
 
 ```mermaid
 flowchart LR
-    A[PR opened / synchronized] --> B{skip?}
-    B -->|draft / bot / empty diff| Z((exit 0))
-    B --> C[fetch diff]
-    C --> D{prior review?}
-    D -->|yes| E[delta diff]
-    D -->|no| F[full diff]
-    E --> G
-    F --> G["N parallel review passes<br/>(read-only repo tools)"]
-    G --> H[cluster & vote]
-    H --> I[verifier pass]
-    I --> J[validate & anchor lines]
-    J --> K["post review<br/>+ resolve fixed threads<br/>+ status checks"]
+    A[PR / Комментарий / CLI] --> B[Трёхуровневая маршрутизация]
+    B -->|builtin| C[Встроенный клиент 4 протоколов]
+    B -->|claude / codex / agy / opencode / pi| D["Loopback Relay (127.0.0.1:0)<br/>pass-through или IR + failover"]
+    D --> E["Изолированный CLI (env_clear + killpg)"]
+    C --> F[Голосование / Верификатор / Цикл разработки]
+    E --> F
+    F --> G["SessionHub (notebook.jsonl · wip patch)<br/>+ инкрементальное ревью / подпись"]
 ```
 
-Каждый встроенный комментарий содержит скрытый отпечаток (хэш
-`путь + строка кода + заголовок`). При следующем пуше HoverStare сравнивает со
-своим прошлым ревью, спрашивает у модели, какие открытые находки исправлены,
-и обрабатывает эти треды — дрейф номеров строк не влияет на отпечаток.
+---
 
 ## Быстрый старт (2 минуты)
 
-**1. Добавьте workflow** — `.github/workflows/hoverstare.yml`:
+**1. Добавьте `.github/workflows/hoverstare.yml`**
 
 ```yaml
 name: HoverStare
@@ -97,7 +77,6 @@ permissions:
   statuses: write
 
 concurrency:
-  # 不含 @hoverstare 的评论事件给独立组名，避免无意义的 run 取消正在跑的审查
   group: >-
     hoverstare-${{
       (github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment')
@@ -119,250 +98,130 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           OPENAI_API_KEY: ${{ secrets.HOVERSTARE_LLM_KEY }}
           OPENAI_BASE_URL: ${{ vars.HOVERSTARE_LLM_BASE_URL }}
-          HOVERSTARE_MODEL: ${{ vars.HOVERSTARE_MODEL }}   # например kimi-for-coding
+          HOVERSTARE_MODEL: ${{ vars.HOVERSTARE_MODEL }}
 ```
 
-**2. Настройте доступ к LLM** (на выбор):
+**2. Укажите ключ LLM**: `ANTHROPIC_API_KEY` или `OPENAI_API_KEY` + `OPENAI_BASE_URL` + `HOVERSTARE_MODEL`, либо настройте `[providers.*]` в `.github/hoverstare.toml` (подробный словарь в [главе 3](../../docs/guide/03-command-and-config-reference.md)).
 
-| Провайдер | Настройки |
-|---|---|
-| **Anthropic** | секрет `ANTHROPIC_API_KEY` (модель по умолчанию `claude-sonnet-4-6`) |
-| **OpenAI-совместимый** (Kimi, DeepSeek, OpenRouter…) | секрет `OPENAI_API_KEY`, переменная `OPENAI_BASE_URL` (например `https://api.kimi.com/coding/v1`), имя модели через `HOVERSTARE_MODEL` или `model` в `.github/hoverstare.toml` |
+---
 
-> ⚠️ Для OpenAI-совместимого endpoint **обязательно** укажите имя модели —
-> модели по умолчанию `claude-sonnet-4-6` там не существует.
+## Частые команды
 
-**3. (Опционально) Конфиг репозитория** — `.github/hoverstare.toml`, все поля необязательны:
+| Команда | Где | Назначение |
+|---|---|---|
+| `@hoverstare review` | PR | Принудительное полное ревью |
+| `@hoverstare explain` | PR / ветка ревью | Понятное объяснение замечания |
+| *Ответ в ветке замечания* | PR inline thread | Продолжение обсуждения без `@hoverstare` |
+| `@hoverstare providers` | PR / Issue | Таблица статусов провайдеров без секретов |
+| `@hoverstare use <target>` / `use default` | PR | Закрепить или сбросить маршрут ветки |
+| `@hoverstare --with claude@main review` | PR / Issue | Одноразовое переопределение маршрута |
+| `@hoverstare go` | Issue | Создать ветку и открыть PR по плану |
+| `@hoverstare <задача>` | PR | Поставить задачу разработки в очередь PR |
+| `@hoverstare queue` / `@hoverstare merge` | PR | Проверить очередь / выполнить squash merge |
+
+```bash
+hoverstare providers
+hoverstare rules check src/pipeline.rs
+hoverstare review --repo owner/repo --pr 123 --preview
+hoverstare review --repo owner/repo --pr 123 --dry-run --route agy@main
+hoverstare session export --scope pr-31 --out pr31-bundle.json
+```
+
+---
+
+## Подключаемые движки, провайдеры и непрерывность сессий
+
+### Именованные провайдеры и трёхуровневая маршрутизация
+
+9 встроенных пресетов (`openai`, `openai-chat`, `anthropic`, `gemini`, `deepseek`, `kimi`, `openrouter`, `commandcode`, `opencode-go`) позволяют задать `[providers.*]` без хранения ключей в репозитории (`auth = "api_key"` в фазе 1). Приоритет: CLI → `--with` → маркер ветки → ENV → TOML.
 
 ```toml
-model = "kimi-for-coding"             # основная модель ревью
-reformat_model = "kimi-for-coding-highspeed"  # дешёвая модель для восстановления вывода
-passes = 3                            # параллельные проходы; 1 отключает голосование
-verify = true                         # верификатор для находок с одним голосом
-severity_threshold = "medium"         # ниже порога — только раздел Nitpicks
-ignore = ["*.lock", "**/dist/**", "**/*.min.js"]
-max_diff_kb = 400                     # бюджет diff (усечение по приоритету)
-max_tool_calls = 20                   # бюджет вызовов инструментов
-timeout_secs = 900
-review_drafts = false
-fail_closed = false                   # true — ошибки анализа ломают CI
-status_checks = false                 # писать проверки hoverstare / hoverstare-findings
-report_coverage = true                # указывать покрытие (единиц проверено/всего) в теле обзора
-select_strict = false                 # дополнительно пропускать секретные пути, vendor/артефакты, неизвестные типы
-group_units = false                   # объединять языковые варианты / пары миграций / тестовые файлы в одну единицу
-rule_packs = true                   # подключать языковые чек-листы по типам файлов
-max_rule_packs = 2                    # максимум наборов на один файл
-language = "en"        # язык вывода: en/zh-CN/ru/fr/de/es
-set_temperature = true                # false для endpoint'ов, принимающих только температуру по умолчанию
-thinking = "enabled"
-reasoning_effort = "medium"
-context_tokens = 1000000
-compaction = true
-compaction_threshold_ratio = 0.75
-compaction_keep_ratio = 0.25
-summary_max_chars = 4000
-max_rounds = 0
-max_output_tokens = 0                 # лимит вывода на один вызов; 0 = из окна (window/16, мин. 4096, макс. 65536); токены рассуждений учитываются
-commit_identity = "coauthor"          # идентичность commit в режиме разработки: author (триггер) / bot (hoverstare[bot]) / coauthor (триггер + Co-authored-by trailer); по умолчанию coauthor
-commit_author = ""                   # необязательное "Name <email>"; пусто = <login>@users.noreply.github.com
-instructions = ""                     # фокус ревью команды, добавляется в системный промпт
-```
-
-## Инструкции репозитория
-
-HoverStare читает файлы правил репозитория и применяет их к обзорам
-(они дополняют, но никогда не переопределяют встроенные правила). Приоритет:
-
-1. `hoverstare.md` / `.hoverstare.md` / `.hoverstare/*.md` / `.github/hoverstare.md`
-2. `AGENTS.md`
-3. `.github/copilot-instructions.md`, `CLAUDE.md`, `.cursorrules`
-
-Файлы читаются **из базовой ветки** (PR, меняющий AGENTS.md, не может
-внедрить инструкции). Основные правила безопасности (read-only инструменты,
-точечная проверка, только дефекты, JSON-контракт) не переопределяются.
-
-## Опционально: фирменная личность (публикации от вашего бота)
-
-По умолчанию ревью публикуются от `github-actions[bot]` — ограничение
-`GITHUB_TOKEN`, и это **рекомендуемый режим для большинства** (без лишней настройки).
-
-Хотите фирменную личность? Зарегистрируйте **собственное** GitHub App
-(5 минут, сервер не нужен — обмен токенов происходит внутри GitHub Actions):
-
-1. Создайте GitHub App в *Settings → Developer settings → GitHub Apps*
-   (webhook **выключен**; права: contents read, pull-requests write,
-   issues write, commit statuses write) и установите в репозиторий
-2. Сохраните App ID и private key как секреты `APP_ID` / `APP_PRIVATE_KEY`
-3. Передайте:
-
-```yaml
-      - uses: liuchong/hoverstare@v0.1.1
-        with:
-          app_id: ${{ secrets.APP_ID }}
-          app_private_key: ${{ secrets.APP_PRIVATE_KEY }}
-```
-
-Ревью будут публиковаться от **ваш-app[bot]**, а `resolveReviewThread`
-работает без ограничения `GITHUB_TOKEN` (без `GH_PAT`).
-
-> Нулевая настройка личности `hoverstare[bot]` для всех — в планах как
-> опциональный self-hosted сервис `hoverstare serve`.
-
-## Команды `@hoverstare`
-
-В комментариях к PR (только для коллабораторов репозитория):
-
-| Команда | Действие |
-|---|---|
-| `@hoverstare review` | Принудительный полный повторный ревью |
-| `@hoverstare explain` | Ответить в треде простым объяснением находки |
-| Ответ в треде находки | Обсудить находку с HoverStare в треде — `@mention` не требуется |
-| `@hoverstare help` | Список команд |
-
-## Режим разработки: issues и PR как AI-IDE
-
-HoverStare умеет и *разрабатывать* — issues и PR превращаются в среду разработки, управляемую диалогом (spec 11/12). Это не автоматический клей, реагирующий на события, а место, где вы действительно строите фичу от начала до конца.
-
-### Как идёт фича
-
-**Линия issue** — создайте issue с `@hoverstare`:
-
-1. Он исследует репозиторий и ответит анализом + планом (в комментариях).
-2. Обсуждайте, просто отвечая; каждый раунд получает ответ в треде.
-3. `@hoverstare go` — он создаст ветку, реализует, запушит и откроет PR (с `Closes #N`).
-
-**Линия PR** — на любом PR из этого репозитория:
-
-- `@hoverstare <инструкция>` — он переключится на ветку PR, разработает, закоммитит (Conventional Commits, автор `hoverstare[bot]`), запушит обратно в ветку и отчитается комментарием. Раунды, исчерпавшие бюджет, продолжаются автоматически (максимум 10 раундов на PR).
-- Люди могут править прямыми коммитами в ветку — следующий раунд всегда сначала синхронизируется с удалённой головой и никогда не перезапишет ваши коммиты.
-- `@hoverstare merge` — когда проверки зелёные и нет конфликтов, он сделает squash-merge **и удалит исходную ветку**.
-
-### Настройка
-
-1. **Workflow**: добавьте триггеры `issues` и `pull_request_review` и выдайте `contents: write` + `issues: write`. Полный рабочий пример — `.github/workflows/hoverstare.yml` в этом репозитории.
-2. **Токены** (две роли, два токена):
-   - *Идентичность* (комментарии, ревью, открытие PR): обычный `GITHUB_TOKEN` или токен GitHub App для личности `hoverstare[bot]`.
-   - *Операции записи* (git push, merge, удаление ветки): PAT через вход `gh_pat` или App с `contents: write`. Пуши обычным `GITHUB_TOKEN` **не** запускают CI, и обязательные проверки на коммитах бота никогда не выполнятся.
-3. **Разрешения** (опционально): объявите, кто что может, в `.github/hoverstare.toml` `[permissions]` (spec 12). По умолчанию: auto_review для anyone, `review`/`develop` для collaborator, `merge` для write.
-
-### Примечания
-
-- Команды может отдавать только коллаборатор репозитория; fork PR не поддерживаются.
-- CI для PR, созданных ботом, может показать **1 workflow awaiting approval**.
-  Это шлюз GitHub для maintainer (см. FAQ), а не отсутствующий ключ LLM.
-- Большие задачи делятся на бюджетные раунды; бот продолжается сам (максимум 10 раундов на PR). Он не может запускать сборку или тесты — падения CI передаются как инструкции следующему раунду.
-
-## Подключаемые агенты, мультипровайдерный роутинг и непрерывность сессий
-
-HoverStare поддерживает в `.github/hoverstare.toml`, динамическое переключение маршрута на трёх уровнях, внешние CLI-агенты (`builtin`, `claude`, `codex`, `agy`, `opencode`, `pi`) через локальный loopback-ретранслятор (`127.0.0.1:0`) и сохранение контекста/патчей при сбоях (`notebook.jsonl`, `handoff.json`, `wip-round-N.patch`). На первом этапе поддерживается `auth = "api_key"`.
-
-### Именованные провайдеры и динамическое переключение
-
-```toml
-[providers.primary]
+[providers.cc-ds]
 preset = "commandcode"
 api_key_env = "HOVERSTARE_COMMANDCODE_API_KEY"
 
-[providers.backup]
+[providers.opencode-ds]
 preset = "opencode-go"
 api_key_env = "HOVERSTARE_OPENCODE_GO_API_KEY"
 
 [routing]
-default = "builtin@primary"
-fallback = ["backup"]
+default = "builtin@cc-ds"
+fallback = ["opencode-ds"]
 ```
 
-- `@hoverstare providers` / `hoverstare providers`: таблица доступных профилей без раскрытия секретов.
-- `@hoverstare use <engine@profile>` / `use default`: переключение маршрута для PR/Issue.
-- `@hoverstare --with <engine@profile> ...`: разовое переопределение команды.
+### Внешние CLI-движки и Loopback Relay
 
-### Внешние CLI-агенты и экспорт сессий
+При `[agents] allow_exec = true` внешние CLI (`claude`, `codex`, `agy`, `opencode`, `pi`) запускаются с `env_clear()`, изолированными каталогами, проверкой возможностей CLI, защитой fork PR и таймаутами `killpg`, общаясь через локальный `127.0.0.1:0` Relay с трансляцией Canonical Stream IR и failover до первого байта.
 
-Внешние процессы запускаются с `env_clear()`, изолированными каталогами конфигурации, токеном loopback-ретранслятора, контролем таймаутов `killpg`, защитой `HEAD` и экспортом `hoverstare session export|import`.
+### Кросс-движковые сессии и восстановление
+
+`SessionHub` ведёт `notebook.jsonl`, `handoff.json`, `context-packet.md`, изолированный `vendors/` и `artifacts/wip-round-N.patch`. При сбое сохраняется патч и публикуется отчёт, а при перезапуске передаётся блок уроков предыдущего запуска; `hoverstare session export|import` переносит сессию целиком.
+
+---
+
+## Режим разработки: Issue и PR как IDE
+
+### Жизненный цикл задачи
+
+Создайте Issue и упомяните `@hoverstare` для обсуждения, затем `@hoverstare go` откроет PR. Новые инструкции `@hoverstare <задача>` выполняются по очереди и при нехватке бюджета продолжаются автоматически (до 10 раундов), не затирая коммиты разработчиков. `@hoverstare merge` завершает PR с удалением ветки.
+
+### Права доступа и идентичность бота
+
+Выдайте `contents: write` и `issues: write`. `app_id`/`app_private_key` даёт профиль `hoverstare[bot]`, а `gh_pat` гарантирует запуск проверок после пуша бота. См. [docs/web-ide.md](../../docs/web-ide.md) и [docs/deploy.md](../../docs/deploy.md).
+
+### Ограничения и GPG-подпись
+
+Доступ к командам есть только у коллабораторов. Настройте `commit_identity`, `commit_author` и `HOVERSTARE_GPG_PRIVATE_KEY` для отметки **Verified**.
+
+---
+
+## HoverStare in Action
+
+Пять подробных пошаговых сценариев собраны в [главе 5 · HoverStare in Action](../../docs/guide/05-in-action.md) (PR-ревью, переключение `cc-ds`/`opencode-ds`, голосование 6 движков, полный цикл Issue → PR → Merge, восстановление после таймаута), а шесть разборов реальных инцидентов — в [главе 6](../../docs/guide/06-case-studies.md).
+
+---
+
+## Инструкции репозитория
+
+Правила читаются строго **из базовой ветки** (`hoverstare.md` / `.hoverstare/*.md` → `AGENTS.md` → `CLAUDE.md` / `.cursorrules`), исключая подмену из ветки PR.
+
+---
+
+## Справочное руководство
+
+Полное пошаговое издание ([Веб-версия на Pages](https://liuchong.org/hoverstare/pages/guide.html) · [Оглавление](../../docs/guide/README.md)): [Гл. 1](../../docs/guide/01-introduction.md) · [Гл. 2](../../docs/guide/02-common-commands.md) · [Гл. 3](../../docs/guide/03-command-and-config-reference.md) · [Гл. 4](../../docs/guide/04-features-deep-dive.md) · [Гл. 5](../../docs/guide/05-in-action.md) · [Гл. 6](../../docs/guide/06-case-studies.md) · [Гл. 7](../../docs/guide/07-scenarios-and-troubleshooting.md). Дополнительно: [Pipeline](../../docs/pipeline.md) · [Serve](../../docs/deploy.md) · [Threat Model](../../docs/threat-model.md).
+
+---
 
 ## Частые вопросы
 
-**Ошибки прав при публикации ревью?**
-Проверьте `permissions` в workflow (нужен `pull-requests: write`) и что в
-*Settings → Actions → General → Workflow permissions* выбрано "Read and write".
+- **`model not found`?** Укажите модель для OpenAI-совместимого API в `HOVERSTARE_MODEL` или TOML.
+- **Ошибка 400 по `temperature`?** Установите `set_temperature = false`.
+- **Баннер `1 workflow awaiting approval`?** Используйте PAT коллаборатора в `gh_pat`. Подробнее — в [главе 7](../../docs/guide/07-scenarios-and-troubleshooting.md).
 
-**"model not found"?**
-Вы настроили OpenAI-совместимый endpoint, но не указали имя модели.
-Задайте `HOVERSTARE_MODEL` (или `model` в `hoverstare.toml`).
-
-**400 / invalid temperature?**
-Endpoint принимает только температуру по умолчанию.
-Установите `set_temperature = false` в `hoverstare.toml`.
-
-**`@hoverstare merge` падает с 403?**
-Эндпоинт merge требует `contents: write`. Передайте PAT через `gh_pat` или выдайте GitHub App права Contents: Read and write (и примите обновление в установке).
-
-**Жёлтая плашка «1 workflow awaiting approval» / проверки в action_required?**
-Это шлюз одобрения GitHub для workflow `pull_request`, а не ошибка HoverStare и
-не пропавший секрет.
-
-GitHub проверяет **и** автора PR, **и** актора события, запустившего run. Это
-разные аккаунты: смерженные PR от `hoverstare[bot]` доверяют только
-идентичности App (открытие PR больше не показывает плашку). Следующий commit,
-запушенный **из workflow**, часто приписывается `github-actions[bot]` — другой
-аккаунт без смерженного PR — поэтому политика по умолчанию снова просит
-одобрение **на каждом таком push**. PR из одного commit не попадает во второй
-случай; с `GH_PAT` push делает коллаборатор, и раунды `continue` шлюз не
-включают.
-
-Обнаружить: `gh run list --jq '.[]|select(.conclusion=="action_required")'`.
-Разблокировать: **Approve workflows to run** или
-`gh api -X POST repos/OWNER/REPO/actions/runs/RUN_ID/approve`.
-Предотвратить: PAT коллаборатора в `gh_pat`/`GH_PAT` для push; комментарии и PR
-остаются App. Пуш только токеном App (текущий fallback) не унифицирует актора
-CI — GitHub всё равно пишет `github-actions[bot]`. Ослабленная политика fork-PR
-этот шлюз в том же репозитории не снимала. Не используйте `pull_request_target`
-для автоодобрения.
-
-**Раунд go/develop отвечает «нет изменений, PR не создан»?**
-Обычно задача слишком размыта для одного бюджетного раунда. Ответьте более точной и малой инструкцией (какие файлы трогать, критерии приёмки) и повторите `go` — в комментарии бота написано, что он реально сделал.
-
-**Исправленные находки не закрываются?**
-Ограничение платформы GitHub: стандартный `GITHUB_TOKEN` не может вызывать
-`resolveReviewThread`. HoverStare отвечает в треде «✅ исправление подтверждено».
-Для полного resolve сохраните classic PAT (`repo` scope) как секрет `GH_PAT`
-и передайте его в env workflow.
-
-**GitHub Enterprise?**
-Установите `GITHUB_API_URL=https://<ваш-ghe-хост>/api/v3`.
+---
 
 ## Локальная разработка
 
 ```bash
-# Предпросмотр выборки без вызова модели (ключ API не нужен)
-cargo run -- review --repo owner/repo --pr 123 --preview
 cargo run -- review --repo owner/repo --pr 123 --preview --format json
-
-# Машиночитаемый результат реального прогона (контракт — specs/16)
-cargo run -- review --repo owner/repo --pr 123 --format json
-cargo run -- review --repo owner/repo --pr 123 --format sarif --output out/result.sarif
-# Полный dry-run ревью публичного PR (без публикации)
-export OPENAI_API_KEY=... OPENAI_BASE_URL=... HOVERSTARE_MODEL=...
 cargo run -- review --repo owner/repo --pr 123 --dry-run
-
-# Ревью локального diff-файла (печатает трассу вызовов инструментов)
-cargo run --example local_review -- path/to.diff [base_ref]
-
-cargo test                                   # модульные + контрактные тесты httpmock
-cargo clippy --all-targets -- -D warnings
-cargo fmt
+cargo test
+cargo clippy --workspace --all-targets -- -D warnings
+./scripts/verify-all.sh --strict
 ```
 
-Спецификации и план вех — в [`specs/`](../../specs/0018-index.md), единственный
-источник правды по проектным решениям.
+---
 
 ## Участие
 
-Проверки качества, соглашение о сообщениях коммитов и процесс ревью PR описаны в [`CONTRIBUTING.md`](../../CONTRIBUTING.md).
+См. [`CONTRIBUTING.md`](../../CONTRIBUTING.md) для правил коммитов, шлюзов качества и spec-first процесса.
 
-## История звёзд и участники
+---
 
-Автоматически обновляется ежедневно с помощью [RepoScope](https://github.com/liuchong/reposcope) — коммиты в orphan-ветку `reposcope`, никогда в `master`.
+## История звёзд и контрибьюторы
+
+Обновляется ежедневно с помощью [RepoScope](https://github.com/liuchong/reposcope) в ветке `reposcope`.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/liuchong/hoverstare/reposcope/assets/reposcope/star-history-dark.svg">
@@ -370,6 +229,8 @@ cargo fmt
 </picture>
 
 ![Contributors](https://raw.githubusercontent.com/liuchong/hoverstare/reposcope/assets/reposcope/contributors.svg)
+
+---
 
 ## Лицензия
 

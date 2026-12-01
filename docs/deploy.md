@@ -1,28 +1,39 @@
 # 自部署 HoverStare serve（零配置 hoverstare[bot]）
 
-> spec 10：用户安装 GitHub App 后，无需 workflow、无需任何 secrets，
-> 即可获得 hoverstare[bot] 的 PR 审查与 `@hoverstare` 命令。
+> spec 10 / spec 20–23：安装 GitHub App 后，无需在业务仓库编写 workflow 或重复分发 LLM secrets，即可通过统一的 `hoverstare serve` Webhook 服务获得品牌 Bot 审查、多 Provider 路由、跨引擎持久化会话与 `@hoverstare` 开发协作能力。更多用法详见 [HoverStare 完全使用指南](guide/README.md)。
 
 ## 工作原理
 
 ```
 GitHub App webhook → hoverstare serve（本服务）
   → HMAC 验签 → 事件路由（PR / @hoverstare 评论）
-  → 取安装令牌 → 临时工作区 git clone → 复用审查编排 → 以 hoverstare[bot] 发布
+  → 取安装令牌 → 临时工作区 git clone → 复用审查/开发编排
+  → 读写持久化 --session-dir/<scope>/ → 以 App[bot] 发布结果
 ```
 
 ## 准备：注册你自己的 GitHub App（一次性）
 
-> 用自己的 App 部署时，身份就是"你的 App 名[bot]"；想共用官方 HoverStare 身份需等公开实例。
+> 用自己的 App 部署时，身份就是“你的 App 名[bot]”。
 
-1. *Settings → Developer settings → GitHub Apps → New GitHub App*
-2. 权限：Contents **Read**、Pull requests **Read & write**、Issues **Read & write**、
-   Commit statuses **Read & write**
-3. Webhook **Active 打开**：URL = `https://<你的域名>/webhook`，Secret 填一个随机串
-4. 记录 **App ID**，生成 **private key**（.pem）
-5. 把 App 安装到目标仓库
+1. 打开 *Settings → Developer settings → GitHub Apps → New GitHub App*
+2. 授权权限：Contents **Read & write**（仅审查可 Read，开发/合并需 Read & write）、Pull requests **Read & write**、Issues **Read & write**、Commit statuses **Read & write**
+3. 开启 **Webhook Active**：URL = `https://<你的域名>/webhook`，填写高强度 Webhook Secret
+4. 记录 **App ID**，生成私钥 `.pem` 文件并安装到目标仓库
 
 ## 运行
+
+### 裸机（带持久跨引擎会话目录）
+
+```bash
+export HOVERSTARE_APP_ID=... \
+       HOVERSTARE_APP_PRIVATE_KEY_PATH=/path/to/app.pem \
+       HOVERSTARE_WEBHOOK_SECRET=... \
+       HOVERSTARE_COMMANDCODE_API_KEY=... \
+       HOVERSTARE_OPENCODE_GO_API_KEY=...
+hoverstare serve --port 8080 --session-dir /var/lib/hoverstare/sessions
+```
+
+配合仓库内 `.github/hoverstare.toml` 的 `[providers.*]` 与 `[routing]`，或者通过环境变量 `HOVERSTARE_ROUTE` / `HOVERSTARE_AGENT` / `HOVERSTARE_PROVIDER`，服务端即可按仓库动态选择 `builtin` 或外部 CLI 引擎。若需要将单仓库会话迁移回本地，可直接使用 `hoverstare session export --scope pr-31 --out bundle.json --session-dir /var/lib/hoverstare/sessions`（详见 [第 2 章](guide/02-common-commands.md)）。
 
 ### Docker（推荐）
 
@@ -36,18 +47,10 @@ docker run -d --name hoverstare \
   -e OPENAI_API_KEY=<LLM key> \
   -e OPENAI_BASE_URL=https://api.kimi.com/coding/v1 \
   -e HOVERSTARE_MODEL=kimi-for-coding \
+  -e HOVERSTARE_SESSION_DIR=/var/lib/hoverstare/sessions \
   -v $(pwd)/app.pem:/run/secrets/app.pem:ro \
+  -v hoverstare-sessions:/var/lib/hoverstare/sessions \
   hoverstare
-```
-
-### 裸机
-
-```bash
-export HOVERSTARE_APP_ID=... \
-       HOVERSTARE_APP_PRIVATE_KEY_PATH=/path/to/app.pem \
-       HOVERSTARE_WEBHOOK_SECRET=... \
-       OPENAI_API_KEY=... OPENAI_BASE_URL=... HOVERSTARE_MODEL=...
-hoverstare serve --port 8080
 ```
 
 ### fly.io 示例
@@ -71,58 +74,41 @@ fly secrets set HOVERSTARE_APP_ID=... HOVERSTARE_APP_PRIVATE_KEY_PATH=/run/secre
 fly deploy
 ```
 
-然后把 App 的 Webhook URL 配成 `https://<app>.fly.dev/webhook`。
+然后将 GitHub App 的 Webhook URL 指向 `https://<app>.fly.dev/webhook`。
 
 ## 开发模式的提交身份与签名（serve 模式）
 
-`HOVERSTARE_COMMIT_IDENTITY` / `HOVERSTARE_COMMIT_AUTHOR` 与环境变量总表里的一致，用来决定
-提交挂谁的名字（默认 `coauthor`：作者=触发者 + `Co-authored-by: hoverstare[bot]` 尾注）。
+`HOVERSTARE_COMMIT_IDENTITY` / `HOVERSTARE_COMMIT_AUTHOR` 与参考手册总表一致，用于决定提交作者署名（默认 `coauthor`：人类触发者 + `Co-authored-by: hoverstare[bot]` 尾注）。
 
-**签名不在环境变量里**：serve 模式下签名由容器内的 git 配置决定。要让提交带签名，请把签名密钥
-挂进容器并在镜像/启动脚本里设置：
+**签名不在环境变量里**：serve 模式下签名由运行容器内的 Git 全局配置决定。需要绿标 `Verified` 提交时，将签名私钥挂载入容器并匹配 `commit_author`（详见 [Web IDE 提交与签名](web-ide.md#commits-identity-and-signing)）：
 
 ```sh
 git config --global user.signingkey <KEY_ID>
 git config --global commit.gpgsign true
-# 无口令密钥：直接可用；带口令：需要 gpg-agent 或 loopback 包装（见 docs/web-ide.md）
 ```
 
-注意 GitHub 按提交的 **committer** 校验签名，而 App 账号不能持有密钥——配置了
-`commit_author` 覆盖时，committer 会一并设为该作者（见
-[docs/web-ide.md](web-ide.md#commits-identity-and-signing)）。
-
-## 环境变量总表
+## 服务专用与常用环境变量
 
 | env | 必填 | 说明 |
 |---|---|---|
 | `HOVERSTARE_APP_ID` | ✅ | GitHub App ID |
-| `HOVERSTARE_APP_PRIVATE_KEY_PATH` | ✅ | App private key（.pem）文件路径 |
-| `HOVERSTARE_WEBHOOK_SECRET` | ✅ | App webhook secret（验签用） |
-| `OPENAI_API_KEY` 或 `ANTHROPIC_API_KEY` | ✅ | LLM 凭据 |
-| `OPENAI_BASE_URL` | | OpenAI 兼容端点 |
-| `HOVERSTARE_MODEL` | | 主审模型（OpenAI 兼容端点必填） |
-| `HOVERSTARE_REFORMAT_MODEL` | | 输出修复模型 |
-| `HOVERSTARE_THINKING` | | 思考模式开关（`enabled`/`disabled`，仅 OpenAI 兼容端点） |
-| `HOVERSTARE_REASONING_EFFORT` | | 思考强度（`none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`） |
-| `HOVERSTARE_CONTEXT_TOKENS` | | 模型上下文窗口（token，如 DeepSeek `deepseek-flash` 为 `1000000`） |
-| `HOVERSTARE_COMPACTION` | | 上下文压缩开关（`true`/`false`，spec 13） |
-| `HOVERSTARE_COMPACTION_THRESHOLD_RATIO` | | 估算输入达到窗口的比例即压缩（默认 0.75） |
-| `HOVERSTARE_COMPACTION_KEEP_RATIO` | | 压缩后保留最近这段比例的窗口（默认 0.25） |
-| `HOVERSTARE_SUMMARY_MAX_CHARS` | | 模型摘要长度上限（默认 4000） |
-| `HOVERSTARE_MAX_ROUNDS` | | 单次 run 模型调用轮数上限（0 = 由工具预算推导） |
-| `HOVERSTARE_COMMIT_IDENTITY` | | 开发模式提交身份：`author`/`bot`/`coauthor`（默认 `coauthor`） |
-| `HOVERSTARE_COMMIT_AUTHOR` | | 可选提交作者 `Name <email>`（留空用 `<login>@users.noreply.github.com`） |
-| `HOVERSTARE_MAX_OUTPUT_TOKENS` | | 单次调用输出上限（0 = 由窗口推导；推理 token 计入） |
-| `PORT` | | 监听端口（默认 8080） |
-| `HOVERSTARE_SERVE_MAX_JOBS` | | 并发任务上限（默认 4） |
+| `HOVERSTARE_APP_PRIVATE_KEY_PATH` | ✅ | App private key（`.pem`）文件路径 |
+| `HOVERSTARE_WEBHOOK_SECRET` | ✅ | Webhook HMAC-SHA256 验签密钥 |
+| `PORT` | | 监听端口（也可传 `--port`，默认 `8080`） |
+| `HOVERSTARE_SERVE_MAX_JOBS` | | 并发 Webhook 作业数上限（默认 `4`） |
+| `HOVERSTARE_SESSION_DIR` | | 会话目录根路径（也可传 `--session-dir`） |
+| `HOVERSTARE_ROUTE` / `HOVERSTARE_AGENT` / `HOVERSTARE_PROVIDER` | | 环境变量层路由默认覆盖 |
+| `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` 或 `[providers.*].api_key_env` | ✅ | 模型凭据环境变量 |
+
+> 完整 TOML 与全部环境变量定义请参阅 [第 3 章 · 完整命令与配置参考手册](guide/03-command-and-config-reference.md)。
 
 ## 端点
 
-- `POST /webhook` — GitHub 事件入口（验签后异步处理）
-- `GET /healthz` — `ok`（探活）
+- `POST /webhook` — GitHub 事件入口（HMAC 验签后异步调度作业队列）
+- `GET /healthz` — 返回 `ok`（健康探活）
 
 ## 注意
 
-- 仓库根目录放 `.github/hoverstare.toml` 可自定义审查配置（同 Action 模式）
-- 服务本身无状态；审查状态全部存在 GitHub 侧（评论标记 + 元数据）
-- 日志不会输出 token / private key / webhook secret
+- 目标仓库根目录若带有 `.github/hoverstare.toml`，服务会自动叠加仓库级审查策略与 `[providers.*]` 定义；
+- `serve` 服务本身尽量保持核心审查无状态，持久会话与失败补丁严格隔离写入 `--session-dir/<scope>/` 且经 `redact_secrets` 脱敏；
+- 日志统一输出 `stderr` 且绝不泄露任何 Token、私钥或 Webhook Secret。

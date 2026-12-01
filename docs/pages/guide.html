@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>HoverStare 完全使用指南 — 从入门、参考字典到 In Action 与经典案例</title>
+    <meta
+      name="description"
+      content="HoverStare 七章渐进式技术手册：第 1 章快速认识、第 2 章高频命令速查、第 3 章完整配置与 9 大 Preset 字典、第 4 章深度架构、第 5 章 In Action 实战、第 6 章经典工程案例与第 7 章配方排障。"
+    >
+    <link rel="icon" href="logo.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="styles.css">
+    <script type="importmap">
+    {
+      "imports": {
+        "eliscript/": "https://unpkg.com/eliscript@0.1.5/"
+      }
+    }
+    </script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">跳到正文</a>
+
+    <header class="site-header">
+      <a class="brand" href="../index.html">
+        <img src="logo.svg" width="32" height="32" alt="HoverStare logo">
+        <span>HoverStare</span>
+        <span class="brand-ver">七章手册</span>
+      </a>
+      <nav class="nav" aria-label="指南导航">
+        <a href="#builder">命令生成器</a>
+        <a href="#ch1">简介</a>
+        <a href="#ch2">高频速查</a>
+        <a href="#ch3">参考字典</a>
+        <a href="#ch5">In Action</a>
+        <a href="#ch6">经典案例</a>
+        <a href="#ch7">配方排障</a>
+        <a href="guide.html" aria-current="page">交互指南</a>
+        <a href="../index.html">返回首页</a>
+      </nav>
+    </header>
+
+    <section class="sub-hero">
+      <div class="breadcrumb"><a href="../index.html">HoverStare 首页</a> / 完全使用指南</div>
+      <h1>HoverStare 完全使用指南（交互版）</h1>
+      <p class="lede">
+        按技术书籍节奏渐进展开：先立心智模型，再拿高频命令跑起来，随后按需检索全量参考字典、深挖六大引擎与中转机制，最后通过五个 In Action 剧本与六个真实案例掌握实战排障。
+      </p>
+    </section>
+
+    <div class="guide-shell" id="main">
+      <aside class="guide-toc" aria-label="全书章节目录">
+        <h2>全书目录</h2>
+        <ol>
+          <li><a href="#builder">交互式命令生成器</a></li>
+          <li><a href="#ch1">第 1 章 · 认识 HoverStare</a></li>
+          <li><a href="#ch2">第 2 章 · 高频常用命令速查</a></li>
+          <li><a href="#ch3">第 3 章 · 完整配置与 Preset 字典</a></li>
+          <li><a href="#ch4">第 4 章 · 核心功能深解</a></li>
+          <li><a href="#ch5">第 5 章 · HoverStare in Action</a></li>
+          <li><a href="#ch6">第 6 章 · 经典技术案例剖析</a></li>
+          <li><a href="#ch7">第 7 章 · 团队配方与排障矩阵</a></li>
+        </ol>
+      </aside>
+
+      <main class="guide-content">
+        <section id="builder" class="chapter-block" data-cmd-builder>
+          <p class="chapter-kicker">Interactive Command Builder</p>
+          <h2>交互式命令与路由生成器</h2>
+          <p>选择触发平台（PR/Issue 评论 vs 本地 CLI）、动作、引擎与 Provider Profile，实时组合可直接粘贴执行的正确写法。</p>
+
+          <div class="builder-grid">
+            <div class="field">
+              <label for="cb-surface">使用入口</label>
+              <select id="cb-surface" data-cb-surface>
+                <option value="comment" selected>GitHub PR / Issue 评论 (@hoverstare)</option>
+                <option value="cli-review">本地 CLI · hoverstare review</option>
+                <option value="cli-develop">本地 CLI · hoverstare develop</option>
+                <option value="cli-session">本地 CLI · hoverstare session export</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="cb-action">评论动作（仅评论入口）</label>
+              <select id="cb-action" data-cb-action>
+                <option value="review" selected>review（全量重审）</option>
+                <option value="explain">explain（线程白话解释）</option>
+                <option value="providers">providers（查脱敏状态）</option>
+                <option value="use">use &lt;route&gt;（切换本 PR 默认）</option>
+                <option value="reset">use default（复位默认路由）</option>
+                <option value="go">go（Issue 转 PR 开发）</option>
+                <option value="develop">&lt;task&gt;（PR 分步修改）</option>
+                <option value="queue">queue（查队列）</option>
+                <option value="merge">merge（检查绿灯并合并）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="cb-engine">引擎（6 选 1）</label>
+              <select id="cb-engine" data-cb-engine>
+                <option value="builtin" selected>builtin（原生四协议）</option>
+                <option value="claude">claude（Claude Code CLI）</option>
+                <option value="codex">codex（Codex CLI）</option>
+                <option value="agy">agy（AGY CLI）</option>
+                <option value="opencode">opencode（OpenCode CLI）</option>
+                <option value="pi">pi（Pi CLI）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="cb-provider">Provider Profile 名称</label>
+              <input id="cb-provider" type="text" value="cc-ds" placeholder="cc-ds" data-cb-provider>
+            </div>
+            <div class="field">
+              <label for="cb-repo">目标仓库（CLI）</label>
+              <input id="cb-repo" type="text" value="owner/repo" placeholder="owner/repo" data-cb-repo>
+            </div>
+            <div class="field">
+              <label for="cb-pr">PR 编号 / Scope</label>
+              <input id="cb-pr" type="number" min="1" value="31" data-cb-pr>
+            </div>
+            <div class="field">
+              <label for="cb-format">输出格式（CLI review）</label>
+              <select id="cb-format" data-cb-format>
+                <option value="human" selected>human（默认）</option>
+                <option value="json">json（纯净 stdout）</option>
+                <option value="sarif">sarif（Code Scanning）</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="check-row">
+            <label class="check-item">
+              <input type="checkbox" data-cb-preview>
+              <span><code>--preview</code>（零 LLM Key 仅查选区）</span>
+            </label>
+            <label class="check-item">
+              <input type="checkbox" checked data-cb-dryrun>
+              <span><code>--dry-run</code>（不回帖 / 不写提交）</span>
+            </label>
+          </div>
+
+          <div class="code-card">
+            <div class="code-toolbar">
+              <span>生成的命令</span>
+              <button class="copy-button" type="button" data-copy-target="#cb-output">复制</button>
+            </div>
+            <pre><code id="cb-output" data-cb-output>@hoverstare --with builtin@cc-ds review</code></pre>
+          </div>
+          <p class="panel-note" data-cb-hint>提示：评论中的 --with/--agent/--provider 必须写在命令词之前；代码块内提及不会误触发。</p>
+        </section>
+
+        <section id="ch1" class="chapter-block">
+          <p class="chapter-kicker">第 1 章 · 认识 HoverStare</p>
+          <h2>为什么“只看 Diff”不够，以及三种运行形态</h2>
+          <p>
+            只把 <code>git diff</code> 一次性塞给模型的工具看不到被修改函数的外部调用者，也没有独立复核，误报极高。HoverStare 为审查模型配齐只读工具沙箱（<code>read_file</code> / <code>grep</code> / <code>glob</code> / <code>list_dir</code> / <code>show_base_file</code> / <code>git_log</code>），再经过三路并发投票 + 独立 Schema Verifier（<code>confidence >= 0.6</code>）与隐藏指纹追踪，同时提供 Issue → PR → Merge 开发模式。
+          </p>
+          <p>
+            三大形态共享同一 Rust 二进制：<strong>GitHub Actions</strong>（零运维最常用）、<strong><code>hoverstare serve</code></strong>（自托管 Webhook 服务 + 持久会话）与 <strong>本地 CLI</strong>（离线调试 / SARIF 流水线）。
+            <a href="https://github.com/liuchong/hoverstare/blob/master/docs/guide/01-introduction.md">阅读完整第 1 章（Markdown）→</a>
+          </p>
+        </section>
+
+        <section id="ch2" class="chapter-block">
+          <p class="chapter-kicker">第 2 章 · 高频常用命令速查</p>
+          <h2>日常 80% 场景命令速查表</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>场景</th>
+                  <th>命令写法</th>
+                  <th>说明</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>强制重审 PR</td>
+                  <td><code>@hoverstare review</code></td>
+                  <td>跳过上轮增量断点，全量复审</td>
+                </tr>
+                <tr>
+                  <td>解释审查发现</td>
+                  <td><code>@hoverstare explain</code></td>
+                  <td>在线程内结合代码上下文白话解释</td>
+                </tr>
+                <tr>
+                  <td>检查可用 Provider</td>
+                  <td><code>@hoverstare providers</code> / <code>hoverstare providers</code></td>
+                  <td>输出脱敏协议/模型与 Key 就绪状态（零泄漏）</td>
+                </tr>
+                <tr>
+                  <td>切换 PR 默认路由</td>
+                  <td><code>@hoverstare use opencode-ds</code> / <code>use default</code></td>
+                  <td>持久化或复位本 PR 后续指令路由</td>
+                </tr>
+                <tr>
+                  <td>单次指定外部引擎</td>
+                  <td><code>@hoverstare --with codex@cc-ds review</code></td>
+                  <td>前置旗标仅生效该条命令（支持 6 引擎）</td>
+                </tr>
+                <tr>
+                  <td>Issue 落地为 PR</td>
+                  <td><code>@hoverstare go</code></td>
+                  <td>按讨论计划建分支实现并开出 PR</td>
+                </tr>
+                <tr>
+                  <td>PR 分步开发与合并</td>
+                  <td><code>@hoverstare &lt;任务&gt;</code> · <code>queue</code> · <code>merge</code></td>
+                  <td>排队串行改动；绿灯且队列为空时 Squash 合并</td>
+                </tr>
+                <tr>
+                  <td>无 Key 本地预检</td>
+                  <td><code>hoverstare review --repo o/r --pr 1 --preview --format json</code></td>
+                  <td>校验选区、规则包命中与窗口裁剪预算</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="panel-note"><a href="https://github.com/liuchong/hoverstare/blob/master/docs/guide/02-common-commands.md">阅读完整第 2 章（Markdown）→</a></p>
+        </section>
+
+        <section id="ch3" class="chapter-block">
+          <p class="chapter-kicker">第 3 章 · 完整命令与配置参考手册</p>
+          <h2>九大内置 Provider Preset 对照与优先级顺序</h2>
+          <p>
+            三层五级路由优先级由高到低：<strong>CLI（<code>--route</code>）</strong> → <strong>评论单次（<code>--with</code>）</strong> → <strong>PR 线程标记（<code>hoverstare-route</code>）</strong> → <strong>环境变量（<code>HOVERSTARE_*</code>）</strong> → <strong><code>.github/hoverstare.toml</code></strong>。配置文件绝不放密钥，仅通过 <code>api_key_env</code> 指向 Secret 环境变量名。
+          </p>
+
+          <div class="tab-group" role="tablist" aria-label="按协议筛选 Preset">
+            <button class="tab-btn" type="button" role="tab" aria-selected="true" data-preset-filter="all">全部 9 项</button>
+            <button class="tab-btn" type="button" role="tab" aria-selected="false" data-preset-filter="openai-chat">openai-chat</button>
+            <button class="tab-btn" type="button" role="tab" aria-selected="false" data-preset-filter="openai-responses">openai-responses</button>
+            <button class="tab-btn" type="button" role="tab" aria-selected="false" data-preset-filter="anthropic">anthropic</button>
+            <button class="tab-btn" type="button" role="tab" aria-selected="false" data-preset-filter="gemini">gemini</button>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Preset</th>
+                  <th>协议</th>
+                  <th>默认 Base URL</th>
+                  <th>默认模型</th>
+                  <th>Key 环境变量</th>
+                  <th>默认窗口</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr data-preset-row="openai-responses">
+                  <td><code>openai</code></td>
+                  <td><code>openai-responses</code></td>
+                  <td><code>https://api.openai.com/v1</code></td>
+                  <td><code>gpt-5</code></td>
+                  <td><code>OPENAI_API_KEY</code></td>
+                  <td>200,000</td>
+                </tr>
+                <tr data-preset-row="openai-chat">
+                  <td><code>openai-chat</code></td>
+                  <td><code>openai-chat</code></td>
+                  <td><code>https://api.openai.com/v1</code></td>
+                  <td><code>gpt-4.1</code></td>
+                  <td><code>OPENAI_API_KEY</code></td>
+                  <td>128,000</td>
+                </tr>
+                <tr data-preset-row="anthropic">
+                  <td><code>anthropic</code></td>
+                  <td><code>anthropic</code></td>
+                  <td><code>https://api.anthropic.com</code></td>
+                  <td><code>claude-sonnet-4-6</code></td>
+                  <td><code>ANTHROPIC_API_KEY</code></td>
+                  <td>200,000</td>
+                </tr>
+                <tr data-preset-row="gemini">
+                  <td><code>gemini</code></td>
+                  <td><code>gemini</code></td>
+                  <td><code>https://generativelanguage.googleapis.com</code></td>
+                  <td><code>gemini-2.5-pro</code></td>
+                  <td><code>GEMINI_API_KEY</code></td>
+                  <td>1,000,000</td>
+                </tr>
+                <tr data-preset-row="openai-chat">
+                  <td><code>deepseek</code></td>
+                  <td><code>openai-chat</code></td>
+                  <td><code>https://api.deepseek.com</code></td>
+                  <td><code>deepseek-flash</code></td>
+                  <td><code>DEEPSEEK_API_KEY</code></td>
+                  <td>1,000,000</td>
+                </tr>
+                <tr data-preset-row="openai-chat">
+                  <td><code>kimi</code></td>
+                  <td><code>openai-chat</code></td>
+                  <td><code>https://api.kimi.com/coding/v1</code></td>
+                  <td><code>kimi-for-coding</code></td>
+                  <td><code>KIMI_API_KEY</code></td>
+                  <td>256,000</td>
+                </tr>
+                <tr data-preset-row="openai-chat">
+                  <td><code>openrouter</code></td>
+                  <td><code>openai-chat</code></td>
+                  <td><code>https://openrouter.ai/api/v1</code></td>
+                  <td><em>需显式指定</em></td>
+                  <td><code>OPENROUTER_API_KEY</code></td>
+                  <td>200,000</td>
+                </tr>
+                <tr data-preset-row="openai-chat">
+                  <td><code>commandcode</code></td>
+                  <td><code>openai-chat</code></td>
+                  <td><code>https://api.commandcode.ai/provider/v1</code></td>
+                  <td><code>deepseek/deepseek-v4.1-flash</code></td>
+                  <td><code>HOVERSTARE_COMMANDCODE_API_KEY</code></td>
+                  <td>1,000,000</td>
+                </tr>
+                <tr data-preset-row="openai-chat">
+                  <td><code>opencode-go</code></td>
+                  <td><code>openai-chat</code></td>
+                  <td><code>https://opencode.ai/inference/go/v1</code></td>
+                  <td><code>deepseek-v4.1-flash</code></td>
+                  <td><code>HOVERSTARE_OPENCODE_GO_API_KEY</code></td>
+                  <td>1,000,000</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="panel-note"><a href="https://github.com/liuchong/hoverstare/blob/master/docs/guide/03-command-and-config-reference.md">阅读完整第 3 章全部 TOML 与 ENV 字典 →</a></p>
+        </section>
+
+        <section id="ch4" class="chapter-block">
+          <p class="chapter-kicker">第 4 章 · 核心功能逐项深解</p>
+          <h2>Loopback 四协议中转、外部 CLI 隔离与 <code>SessionHub</code></h2>
+          <p>
+            外部 CLI 子进程全程在 <code>env_clear()</code> + 隔离配置根 + Base 分支规则锚定下运行，仅通过进程内 <code>127.0.0.1:0</code> Relay（一次性 <code>hs-relay-*</code> Token）访问上游：同协议零损透传，跨协议由 Canonical Stream IR 双向实时翻译（例如 <code>agy</code> Gemini 协议与 <code>claude</code> Anthropic 协议无缝调用 <code>openai-chat</code> 模型），且在首字节前失败可按 <code>routing.fallback</code> 自动切换。
+          </p>
+          <p>
+            同时，<code>SessionHub</code> 以 <code>notebook.jsonl</code> + <code>handoff.json</code> + <code>context-packet.md</code> + 隔离 <code>vendors/</code> 持久化跨引擎工作上下文，一旦超时即保存 <code>artifacts/wip-round-N.patch</code> 并在重启时注入上一轮失败教训。
+            <a href="https://github.com/liuchong/hoverstare/blob/master/docs/guide/04-features-deep-dive.md">阅读完整第 4 章 →</a>
+          </p>
+        </section>
+
+        <section id="ch5" class="chapter-block">
+          <p class="chapter-kicker">第 5 章 · HoverStare in Action</p>
+          <h2>五个真实端到端实战剧本</h2>
+          <div class="action-grid">
+            <article class="card">
+              <span class="card-tag">Action 01</span>
+              <h3>PR 自动审查到消解</h3>
+              <p>开 PR 自动收到行锚点评论 → 行内追问原因 → 推送修复后增量自动关闭线程。</p>
+            </article>
+            <article class="card">
+              <span class="card-tag">Action 02</span>
+              <h3>多 Provider 热切换</h3>
+              <p><code>providers</code> 巡检 → <code>use opencode-ds</code> → <code>--with cc-ds</code> 单次覆盖 → <code>use default</code> 复位。</p>
+            </article>
+            <article class="card">
+              <span class="card-tag">Action 03</span>
+              <h3>三路异构投票</h3>
+              <p>用 <code>review_passes</code> 同时拉起 <code>builtin</code> + <code>claude</code> + <code>codex</code>，并用 <code>agy</code>/<code>opencode</code>/<code>pi</code> 横向点名。</p>
+            </article>
+            <article class="card">
+              <span class="card-tag">Action 04</span>
+              <h3>Issue → PR → Merge</h3>
+              <p>浏览器全程完成 Issue 立项、<code>go</code> 开 PR、队列开发与 GPG 签名合并。</p>
+            </article>
+            <article class="card">
+              <span class="card-tag">Action 05</span>
+              <h3>断点续接与会话迁移</h3>
+              <p>CI 硬截止留存 <code>wip-round-N.patch</code>，换引擎注入教训续跑并用 <code>session export|import</code> 迁移。</p>
+            </article>
+          </div>
+          <p class="panel-note"><a href="https://github.com/liuchong/hoverstare/blob/master/docs/guide/05-in-action.md">阅读完整第 5 章详细操作剧本 →</a></p>
+        </section>
+
+        <section id="ch6" class="chapter-block">
+          <p class="chapter-kicker">第 6 章 · 经典技术案例剖析</p>
+          <h2>六个实测踩坑与架构取舍复盘</h2>
+          <div class="case-grid">
+            <article class="card">
+              <span class="card-tag">案例 1</span>
+              <h3>Gemini <code>model</code> 角色里的工具回包</h3>
+              <p><code>agy</code> 将 <code>functionResponse</code> 放入 <code>role: "model"</code> 导致丢失工具结果；统一抽出双向解析与 SSE 工具名保真修复。</p>
+            </article>
+            <article class="card">
+              <span class="card-tag">案例 2</span>
+              <h3>单竖线 DSML 方言泄漏双防线</h3>
+              <p>DeepSeek v4.1 偶发输出 <code>&lt;｜DSML｜ calls&gt;</code>；升级单/多竖线正则识别重试与 <code>model_text</code> 出口双层清洗。</p>
+            </article>
+            <article class="card">
+              <span class="card-tag">案例 3</span>
+              <h3>外部 CLI 零信任隔离</h3>
+              <p>用 <code>env_clear()</code>、隔离配置根、Fork 回退与 <code>HEAD</code> 守卫防止 PR 恶意 Hook 触碰密钥或仓库历史。</p>
+            </article>
+            <article class="card">
+              <span class="card-tag">案例 4</span>
+              <h3><code>opencode</code> 1.x/2.x 旗标漂移</h3>
+              <p>以运行期 <code>--help</code> 能力探测取代静态版本猜测，兼容 <code>--standalone</code> / <code>--archived</code> 与通用权限映射。</p>
+            </article>
+            <article class="card">
+              <span class="card-tag">案例 5</span>
+              <h3>异构 Verifier 契约失配</h3>
+              <p>给 Verifier 强制传入 <code>verify_schema()</code> 并衔接 <code>reformat_with_pass</code>，避免 <code>codex</code> 回自然语言丢失真 Bug。</p>
+            </article>
+            <article class="card">
+              <span class="card-tag">案例 6</span>
+              <h3>Actions 身份与 <code>action_required</code></h3>
+              <p>理清 App Token、协作者 <code>GH_PAT</code> 与 Committer GPG 密钥的三权分工。</p>
+            </article>
+          </div>
+          <p class="panel-note"><a href="https://github.com/liuchong/hoverstare/blob/master/docs/guide/06-case-studies.md">阅读完整第 6 章深度案例分析 →</a></p>
+        </section>
+
+        <section id="ch7" class="chapter-block">
+          <p class="chapter-kicker">第 7 章 · 场景配方与排障手册</p>
+          <h2>五套团队配方与常见问题诊断</h2>
+          <p>
+            包含个人极简配方、多 Provider 成本与容灾配方、多 Fork 安全加固配方、全 6 引擎 + GPG 签名团队配方以及自托管 <code>hoverstare serve</code> + SARIF 扫描配方，并整理 14 条常见故障的排查与修复路径。
+            <a href="https://github.com/liuchong/hoverstare/blob/master/docs/guide/07-scenarios-and-troubleshooting.md">阅读完整第 7 章（Markdown）→</a>
+          </p>
+        </section>
+      </main>
+    </div>
+
+    <footer class="site-footer">
+      <div class="footer-links">
+        <strong>HoverStare 使用指南</strong>
+        <a href="../index.html">返回首页</a>
+        <a href="https://github.com/liuchong/hoverstare/blob/master/docs/guide/README.md">GitHub 离线章节</a>
+        <a href="https://github.com/liuchong/hoverstare">GitHub 源码</a>
+      </div>
+      <span class="footer-status" data-eli-status>页面交互源码：site.eli（等待浏览器端 Eliscript 0.1.5 编译挂载）</span>
+    </footer>
+
+    <script type="text/eliscript" src="site.eli"></script>
+    <script type="module">
+      import { mountEliscriptScripts } from "https://unpkg.com/eliscript@0.1.5/dist/browser/host.mjs";
+      const BASE = "https://unpkg.com/eliscript@0.1.5/";
+      await mountEliscriptScripts(document, {
+        resolveExternal: (s) =>
+          s.startsWith("eliscript/") ? BASE + s.slice("eliscript/".length) : null,
+      });
+    </script>
+  </body>
+</html>

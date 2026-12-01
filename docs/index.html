@@ -1,190 +1,266 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>HoverStare - Repo-aware AI code review</title>
+    <title>HoverStare — 真正会读你仓库的 AI 代码审查与对话式开发 Agent</title>
     <meta
       name="description"
-      content="HoverStare is a repo-aware AI agent for GitHub: pull request review, plus develop mode where issues and PR comments become an AI IDE. Shipped as a Rust-powered GitHub Action."
+      content="HoverStare 是用 Rust 编写、以单一静态二进制交付的仓库感知 AI 代码审查官与 Issue/PR 开发搭档：支持 6 大引擎混用、9 类 Provider 预设、三层动态路由、Loopback 四协议中转与跨引擎断点续接。"
     >
     <meta name="theme-color" content="#1a7f37">
-    <meta property="og:title" content="HoverStare">
+    <meta property="og:title" content="HoverStare — 仓库感知 AI 代码审查与对话式开发">
     <meta
       property="og:description"
-      content="AI review that reads your repo, and an issue-to-PR developer that works in the pull request."
+      content="会翻仓库调工具、多路投票验证、支持 6 大引擎与多 Provider 热切换的 AI 代码审查与 PR 开发系统。"
     >
     <meta property="og:type" content="website">
-    <meta property="og:image" content="https://liuchong.github.io/hoverstare/pages/logo.svg">
+    <meta property="og:image" content="https://liuchong.org/hoverstare/pages/logo.svg">
     <link rel="icon" href="pages/logo.svg" type="image/svg+xml">
     <link rel="stylesheet" href="pages/styles.css">
+    <script type="importmap">
+    {
+      "imports": {
+        "eliscript/": "https://unpkg.com/eliscript@0.1.5/"
+      }
+    }
+    </script>
   </head>
   <body>
+    <a class="skip-link" href="#main">跳到正文</a>
+
     <header class="site-header">
-      <a class="brand" href="#top" aria-label="HoverStare home">
-        <img src="pages/logo.svg" width="36" height="36" alt="">
+      <a class="brand" href="index.html" aria-current="page">
+        <img src="pages/logo.svg" width="34" height="34" alt="HoverStare logo">
         <span>HoverStare</span>
+        <span class="brand-ver">v0.1.1</span>
       </a>
-      <nav class="nav" aria-label="Primary">
-        <a href="#why">Why</a>
-        <a href="#develop">Develop mode</a>
-        <a href="#quickstart">Quick start</a>
-        <a href="#docs">Docs</a>
+      <nav class="nav" aria-label="主导航">
+        <a href="#why">核心理念</a>
+        <a href="#commands">常用命令</a>
+        <a href="#routing">路由与中转</a>
+        <a href="#quickstart">分级接入</a>
+        <a href="#handbook">七章手册</a>
+        <a class="nav-cta" href="pages/guide.html">在线使用指南</a>
         <a href="https://github.com/liuchong/hoverstare">GitHub</a>
       </nav>
     </header>
 
-    <main id="top">
+    <main id="main">
       <section class="hero">
         <div class="hero-copy">
-          <p class="eyebrow">GitHub Action / Rust / BYOK</p>
-          <h1>AI code review that actually reads your repo.</h1>
+          <p class="eyebrow">Rust 单二进制 · GitHub Action / Serve / CLI · BYOK</p>
+          <h1>真正会读你仓库的 AI 代码审查官与开发搭档。</h1>
           <p class="lede">
-            HoverStare reviews pull requests with repository context, read-only
-            investigation tools, multi-pass voting, and precise inline comments
-            that keep tracking findings across commits. In develop mode it also
-            plans in the issue, opens the pull request, and keeps working from
-            comments in that thread.
+            HoverStare 不把一段孤立 diff 盲目抛给模型，而是先用只读工具翻阅上下游调用方与 Base 分支，
+            经过多路投票与独立 Schema Verifier 过滤噪声，再把每条发现精确锚定在代码行上跨提交追踪修复。
+            同仓还可以自由混用 <code>builtin</code> / <code>claude</code> / <code>codex</code> / <code>agy</code> / <code>opencode</code> / <code>pi</code> 六大引擎与多组 <code>[providers.*]</code> 渠道，
+            在 Issue 与 PR 里直接完成方案讨论、编码开发、GPG 签名提交与合并收口。
           </p>
-          <div class="hero-actions" role="group" aria-label="Primary actions">
-            <a class="button primary" href="#quickstart">Add to a repo</a>
-            <a class="button secondary" href="https://github.com/liuchong/hoverstare">View source</a>
+          <div class="hero-actions" role="group" aria-label="主要入口">
+            <a class="button primary" href="pages/guide.html">进入交互式七章手册</a>
+            <a class="button secondary" href="#quickstart">2 分钟极速接入</a>
+            <a class="button secondary" href="https://github.com/liuchong/hoverstare">查看 GitHub 源码</a>
           </div>
         </div>
-        <aside class="hero-panel" aria-label="Review flow preview">
+
+        <aside class="hero-panel" aria-label="核心工作闭环">
           <div class="panel-top">
-            <img src="pages/logo.svg" width="72" height="72" alt="">
+            <img src="pages/logo.svg" width="64" height="64" alt="">
             <div>
-              <p class="panel-kicker">Reviewer loop</p>
-              <h2>Open context, vote, verify, comment.</h2>
+              <p class="panel-kicker">Repo-Aware Loop</p>
+              <h2>查仓 → 投票 → 核验 → 精准追踪</h2>
             </div>
           </div>
           <ol class="review-flow">
-            <li><span>1</span>Fetch PR diff and base branch context</li>
-            <li><span>2</span>Run parallel review passes with read-only tools</li>
-            <li><span>3</span>Cluster votes and verify low-confidence findings</li>
-            <li><span>4</span>Anchor inline comments and resolve fixed threads</li>
+            <li><span>1</span><div>从 Base 分支读取规则并按窗口预算筛选单元</div></li>
+            <li><span>2</span><div>多路并发审查通道调用只读工具调查真实上下文</div></li>
+            <li><span>3</span><div>标题分词聚类 + 单票 Verifier（<code>confidence >= 0.6</code>）</div></li>
+            <li><span>4</span><div>吸附行锚点与隐藏指纹，后续推送自动核销已修线程</div></li>
           </ol>
         </aside>
       </section>
 
+      <section class="band" aria-label="系统核心能力指标">
+        <div class="metric">
+          <strong>6 大引擎</strong>
+          <span>builtin · claude · codex · agy · opencode · pi 自由混用</span>
+        </div>
+        <div class="metric">
+          <strong>9 种 Preset</strong>
+          <span>覆盖 OpenAI / Anthropic / Gemini / DeepSeek / Kimi / Command Code / OpenCode Go</span>
+        </div>
+        <div class="metric">
+          <strong>Loopback Relay</strong>
+          <span>进程内 127.0.0.1:0 协议互转与首字节前无感 Failover</span>
+        </div>
+        <div class="metric">
+          <strong>Fail-Open + 隔离</strong>
+          <span>env_clear() 零私钥泄漏 · 两段 killpg 超时 · 断点 WIP 补丁</span>
+        </div>
+      </section>
+
       <section id="why" class="section">
         <div class="section-heading">
-          <p class="eyebrow">Signal first</p>
-          <h2>Built for reviews that need the rest of the codebase.</h2>
+          <p class="eyebrow">第 1 站 · 心智模型</p>
+          <h2>从“看一段 Diff”进化成完整的工程闭环。</h2>
+          <p>相比传统单轮 Diff Prompt 脚本，HoverStare 为真实团队工作流解决了误报、隔离、跨模型兼容与持久化四件事。</p>
         </div>
         <div class="feature-grid">
-          <article>
-            <h3>Repo-aware, not diff-only</h3>
-            <p>
-              The reviewing model can inspect files, grep call sites, and compare
-              against the base branch before it reports a defect.
-            </p>
+          <article class="card">
+            <span class="card-tag">Repo-Aware Tools</span>
+            <h3>Diff 之外照样看得到</h3>
+            <p>内建工作区只读沙箱（<code>read_file</code> / <code>grep</code> / <code>glob</code> / <code>show_base_file</code>），先把被破坏的调用点核实清楚再评论。</p>
           </article>
-          <article>
-            <h3>Voting plus verification</h3>
-            <p>
-              Independent passes look for correctness, concurrency, and security
-              issues, then a verifier checks lonely findings before publication.
-            </p>
+          <article class="card">
+            <span class="card-tag">Voting &amp; Verifier</span>
+            <h3>多路投票加 Schema 复核</h3>
+            <p>Correctness / Concurrency / Security 三路并行（可选异构引擎互投），单票疑问交独立 Verifier 复查，显著压低噪音。</p>
           </article>
-          <article>
-            <h3>Precise inline comments</h3>
-            <p>
-              Reported line numbers are validated against the real diff and
-              snapped to a valid anchor so comments land where reviewers expect.
-            </p>
+          <article class="card">
+            <span class="card-tag">SessionHub</span>
+            <h3>跨引擎统一上下文接力</h3>
+            <p>七字段 Identity、<code>notebook.jsonl</code>、<code>handoff.json</code> 与失败留存 <code>wip-round-N.patch</code>，换另一款模型或 CLI 重启也能接上进度。</p>
           </article>
-          <article>
-            <h3>Incremental by design</h3>
-            <p>
-              Hidden fingerprints follow findings across pushes, letting
-              HoverStare review the delta and mark fixed issues without repeats.
-            </p>
+          <article class="card">
+            <span class="card-tag">Issue → PR → Merge</span>
+            <h3>Issue 与 PR 就是工作台</h3>
+            <p>在 Issue 对话立项，一句 <code>@hoverstare go</code> 自动建分支开 PR；评论队列串行写代码并支持 GPG <code>Verified</code> 签名合并。</p>
           </article>
         </div>
       </section>
 
-      <section id="develop" class="section">
+      <section id="commands" class="section alt">
         <div class="section-heading">
-          <p class="eyebrow">Develop mode</p>
-          <h2>The issue and the pull request are the IDE.</h2>
-          <p>
-            Discuss in the issue, hand it over with one command, and keep
-            steering from the pull request. Every round commits to the branch,
-            so the diff and the conversation stay in one place.
-          </p>
+          <p class="eyebrow">第 2 站 · 高频常用命令</p>
+          <h2>日常 80% 场景，选好场景直接复制。</h2>
+          <p>以下覆盖从 PR 审查、Provider 热切换、6 引擎点名到 Develop 队列收口与本地 CLI 诊断的常用指令。</p>
         </div>
-        <div class="feature-grid">
-          <article>
-            <h3>Plan, then build</h3>
-            <p>
-              <code>@hoverstare</code> in an issue starts a discussion round
-              that investigates the repository. <code>@hoverstare go</code>
-              turns the plan into a branch and a pull request.
-            </p>
-          </article>
-          <article>
-            <h3>Queue, not chaos</h3>
-            <p>
-              Instructions left on the pull request line up as tasks. One round
-              runs at a time, the next stays queued, and an empty queue means
-              no extra round.
-            </p>
-          </article>
-          <article>
-            <h3>Your name, your signature</h3>
-            <p>
-              Commits are authored by the person who asked, marked
-              <code>Co-authored-by: hoverstare[bot]</code>, and signed with your
-              GPG key when you configure one.
-            </p>
-          </article>
-          <article>
-            <h3>Merges on command</h3>
-            <p>
-              <code>@hoverstare merge</code> checks the review state and the
-              queue, then squash-merges and deletes the branch.
-            </p>
-          </article>
-        </div>
-      </section>
-
-      <section class="band">
-        <div class="metric">
-          <strong>Fail-open</strong>
-          <span>Analysis trouble should not block CI.</span>
-        </div>
-        <div class="metric">
-          <strong>BYOK</strong>
-          <span>Use Anthropic or an OpenAI-compatible endpoint.</span>
-        </div>
-        <div class="metric">
-          <strong>Stateless</strong>
-          <span>Review state lives in GitHub comments and metadata.</span>
-        </div>
-      </section>
-
-      <section id="quickstart" class="section split">
-        <div class="section-heading">
-          <p class="eyebrow">Two minutes</p>
-          <h2>Add HoverStare to a repository.</h2>
-          <p>
-            Create `.github/workflows/hoverstare.yml`, add an LLM key as a
-            repository secret, and let pull requests trigger reviews.
-          </p>
-        </div>
-        <div class="code-card">
-          <div class="code-toolbar">
-            <span>.github/workflows/hoverstare.yml</span>
-            <button class="copy-button" type="button" data-copy="#workflow-code">
-              Copy
-            </button>
+        <div class="panel">
+          <div class="panel-bar">
+            <div class="tab-group" role="tablist" aria-label="常用命令场景">
+              <button class="tab-btn" type="button" role="tab" aria-selected="true" data-scenario-tab="review">PR 审查与解释</button>
+              <button class="tab-btn" type="button" role="tab" aria-selected="false" data-scenario-tab="providers">多 Provider 热切换</button>
+              <button class="tab-btn" type="button" role="tab" aria-selected="false" data-scenario-tab="engines">6 引擎点名审查</button>
+              <button class="tab-btn" type="button" role="tab" aria-selected="false" data-scenario-tab="develop">Issue → PR 开发</button>
+              <button class="tab-btn" type="button" role="tab" aria-selected="false" data-scenario-tab="cli">本地 CLI 与会话导出</button>
+            </div>
           </div>
-          <pre><code id="workflow-code">name: HoverStare
+          <div class="code-card">
+            <div class="code-toolbar">
+              <span>常用命令示例</span>
+              <button class="copy-button" type="button" data-copy-target="#scenario-code">复制</button>
+            </div>
+            <pre><code id="scenario-code" data-scenario-cmd># 触发全量重审（忽略上轮增量断点）
+@hoverstare review
+
+# 就某条发现请模型用只读工具调查后白话解释
+@hoverstare explain 为什么 samples 为空会在这里崩溃？
+
+# 也可直接在行内发现线程回复，无需 @hoverstare</code></pre>
+          </div>
+          <p class="panel-note" data-scenario-note>
+            审查仅开放只读仓库工具（read_file/grep/glob/list_dir/show_base_file/git_log）；低于阈值的意见自动折叠入 Nitpicks。
+          </p>
+        </div>
+      </section>
+
+      <section id="routing" class="section">
+        <div class="section-heading">
+          <p class="eyebrow">第 3 站 · 三层路由与协议中转模拟器</p>
+          <h2>选一层覆盖、一个引擎、一个 Provider Preset，看它如何安全连接。</h2>
+          <p>Engine 与 Provider 正交组合。当外部 CLI 使用协议与目标 Provider 不同步时，Loopback Relay 在 <code>127.0.0.1:0</code> 自动执行 Canonical Stream IR 双向流式转译。</p>
+        </div>
+        <div class="panel">
+          <div class="sim-controls">
+            <div class="sim-row">
+              <span class="sim-key">路由生效层级</span>
+              <div class="tab-group" role="tablist" aria-label="路由优先级层">
+                <button class="tab-btn" type="button" role="tab" aria-selected="false" data-route-layer="cli">1. CLI --route</button>
+                <button class="tab-btn" type="button" role="tab" aria-selected="true" data-route-layer="comment">2. 评论 --with</button>
+                <button class="tab-btn" type="button" role="tab" aria-selected="false" data-route-layer="thread">3. PR 粘性 use</button>
+                <button class="tab-btn" type="button" role="tab" aria-selected="false" data-route-layer="env">4. ENV 变量</button>
+                <button class="tab-btn" type="button" role="tab" aria-selected="false" data-route-layer="toml">5. TOML 默认</button>
+              </div>
+            </div>
+            <div class="sim-row">
+              <span class="sim-key">执行引擎</span>
+              <div class="tab-group" role="tablist" aria-label="引擎选择">
+                <button class="tab-btn" type="button" role="tab" aria-selected="false" data-route-engine="builtin">builtin</button>
+                <button class="tab-btn" type="button" role="tab" aria-selected="false" data-route-engine="claude">claude</button>
+                <button class="tab-btn" type="button" role="tab" aria-selected="false" data-route-engine="codex">codex</button>
+                <button class="tab-btn" type="button" role="tab" aria-selected="true" data-route-engine="agy">agy</button>
+                <button class="tab-btn" type="button" role="tab" aria-selected="false" data-route-engine="opencode">opencode</button>
+                <button class="tab-btn" type="button" role="tab" aria-selected="false" data-route-engine="pi">pi</button>
+              </div>
+            </div>
+            <div class="sim-row">
+              <span class="sim-key">上游 Preset</span>
+              <div class="tab-group" role="tablist" aria-label="上游预设选择">
+                <button class="tab-btn" type="button" role="tab" aria-selected="true" data-route-preset="commandcode">commandcode (openai-chat)</button>
+                <button class="tab-btn" type="button" role="tab" aria-selected="false" data-route-preset="opencode-go">opencode-go (openai-chat)</button>
+                <button class="tab-btn" type="button" role="tab" aria-selected="false" data-route-preset="anthropic">anthropic</button>
+                <button class="tab-btn" type="button" role="tab" aria-selected="false" data-route-preset="openai">openai (responses)</button>
+                <button class="tab-btn" type="button" role="tab" aria-selected="false" data-route-preset="gemini">gemini</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="sim-grid">
+            <div class="sim-cell">
+              <label>解析路由与优先级</label>
+              <div class="sim-val" data-sim-route>agy@cc-ds · 第 2 层 · 评论单次覆盖 (--with)</div>
+            </div>
+            <div class="sim-cell">
+              <label>协议路径 / 中转方式</label>
+              <div class="sim-val" data-sim-relay>127.0.0.1:0 Loopback Relay -&gt; Stream IR 双向转译 (gemini &lt;-&gt; openai-chat, deepseek/deepseek-v4.1-flash)</div>
+            </div>
+            <div class="sim-cell wide">
+              <label>生效安全边界</label>
+              <div class="sim-val" data-sim-guard>env_clear() 剥离真实密钥 + 隔离 HOME + 一次性 hs-relay-* Token + killpg 超时 + Fork PR 回退 builtin</div>
+            </div>
+          </div>
+
+          <div class="code-card">
+            <div class="code-toolbar">
+              <span>对应配置或触发写法</span>
+              <button class="copy-button" type="button" data-copy-target="#sim-cmd-code">复制</button>
+            </div>
+            <pre><code id="sim-cmd-code" data-sim-cmd>@hoverstare --with agy@cc-ds review</code></pre>
+          </div>
+        </div>
+      </section>
+
+      <section id="quickstart" class="section alt">
+        <div class="split">
+          <div>
+            <div class="section-heading">
+              <p class="eyebrow">第 4 站 · 渐进式配置模板</p>
+              <h2>两分钟起步，需要时再逐步打开高阶能力。</h2>
+              <p>只放一个 Workflow 文件即可工作；<code>.github/hoverstare.toml</code> 全字段均可选，从单 Key 一路平滑演进到多 Provider 容灾、三路异构陪审团与 GPG 签名开发流。</p>
+            </div>
+            <div class="tab-group" role="tablist" aria-label="配置级别切换">
+              <button class="tab-btn" type="button" role="tab" aria-selected="true" data-config-tab="minimal">最小 2 分钟</button>
+              <button class="tab-btn" type="button" role="tab" aria-selected="false" data-config-tab="multi">多 Provider 主备</button>
+              <button class="tab-btn" type="button" role="tab" aria-selected="false" data-config-tab="passes">三路异构投票</button>
+              <button class="tab-btn" type="button" role="tab" aria-selected="false" data-config-tab="develop">Develop + GPG 签名</button>
+            </div>
+            <p class="panel-note" data-config-note>
+              两分钟最小接入：零 hoverstare.toml，默认开启 3 路投票、独立 Verifier 与 fail-open 保护（analysis 异常不阻断 CI）。
+            </p>
+          </div>
+
+          <div class="code-card">
+            <div class="code-toolbar">
+              <span data-config-file>.github/workflows/hoverstare.yml</span>
+              <button class="copy-button" type="button" data-copy-target="#config-code">复制</button>
+            </div>
+            <pre><code id="config-code" data-config-code>name: HoverStare
 on:
   pull_request:
     types: [opened, reopened, synchronize]
+  issue_comment:
+    types: [created]
 
 permissions:
   contents: read
@@ -204,83 +280,102 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.HOVERSTARE_LLM_KEY }}
           OPENAI_BASE_URL: ${{ vars.HOVERSTARE_LLM_BASE_URL }}
           HOVERSTARE_MODEL: ${{ vars.HOVERSTARE_MODEL }}</code></pre>
-        </div>
-      </section>
-
-      <section class="section">
-        <div class="section-heading">
-          <p class="eyebrow">Commands</p>
-          <h2>Talk to it in the PR.</h2>
-        </div>
-        <div class="command-list">
-          <div>
-            <code>@hoverstare review</code>
-            <span>Force a fresh review when the conversation needs another pass.</span>
-          </div>
-          <div>
-            <code>@hoverstare explain</code>
-            <span>Ask for a plain-language explanation inside a review thread.</span>
-          </div>
-          <div>
-            <code>@hoverstare go</code>
-            <span>In an issue: implement the agreed plan on a branch and open a pull request.</span>
-          </div>
-          <div>
-            <code>@hoverstare &lt;task&gt;</code>
-            <span>On a pull request: develop that task on the branch and report back.</span>
-          </div>
-          <div>
-            <code>@hoverstare queue</code>
-            <span>Show what is running, what is still queued, and what failed.</span>
-          </div>
-          <div>
-            <code>@hoverstare merge</code>
-            <span>Merge when checks are green and the queue is empty.</span>
-          </div>
-          <div>
-            <code>@hoverstare help</code>
-            <span>Print the supported command list for the repository.</span>
           </div>
         </div>
       </section>
 
-      <section id="docs" class="section docs-section">
-        <div class="section-heading">
-          <p class="eyebrow">References</p>
-          <h2>Read the details.</h2>
+      <section id="handbook" class="section">
+        <div class="section-heading row">
+          <div>
+            <p class="eyebrow">第 5 站 · 书本式七章完整目录</p>
+            <h2>像读一本书一样系统掌握 HoverStare。</h2>
+            <p>所有交互教程已整合在同站 <a href="pages/guide.html"><code>pages/guide.html</code></a>，完整离线 Markdown 分章存放在仓库 <code>docs/guide/</code>。</p>
+          </div>
+          <a class="button primary" href="pages/guide.html">打开浏览器交互版全书 →</a>
         </div>
+
         <div class="docs-grid">
-          <a href="https://github.com/liuchong/hoverstare#readme">
-            <strong>README</strong>
-            <span>Full setup, configuration, FAQ, and local development notes.</span>
+          <a href="pages/guide.html#ch1">
+            <div>
+              <span class="chapter-num">第 1 章</span>
+              <strong>认识 HoverStare</strong>
+            </div>
+            <span>为什么 Diff-only 审查误报高、架构全景图、三种运行形态对比与 2 分钟首个 PR 闭环。</span>
           </a>
-          <a href="web-ide.md">
-            <strong>Develop mode</strong>
-            <span>Issue-to-PR workflow, commands, commit identity and GPG signing.</span>
+          <a href="pages/guide.html#ch2">
+            <div>
+              <span class="chapter-num">第 2 章</span>
+              <strong>高频常用命令速查</strong>
+            </div>
+            <span>日常 80% 会用到的 10 条评论指令与 8 条本地 CLI 命令，直接复制即可运行。</span>
           </a>
-          <a href="pipeline.md">
-            <strong>Pipeline</strong>
-            <span>How review passes, voting, verification, and reporting fit together.</span>
+          <a href="pages/guide.html#ch3">
+            <div>
+              <span class="chapter-num">第 3 章</span>
+              <strong>完整命令与配置参考手册</strong>
+            </div>
+            <span>全部 CLI 子命令、<code>hoverstare.toml</code> 全键值、9 大内置 Preset、全量环境变量与退出码契约。</span>
           </a>
-          <a href="deploy.md">
-            <strong>Serve mode</strong>
-            <span>Self-host HoverStare as a GitHub App webhook service.</span>
+          <a href="pages/guide.html#ch4">
+            <div>
+              <span class="chapter-num">第 4 章</span>
+              <strong>核心功能逐项深解</strong>
+            </div>
+            <span>只读工具沙箱、多路投票、三层路由、Loopback 中转站、外部 CLI 隔离模型与 <code>SessionHub</code>。</span>
           </a>
-          <a href="https://github.com/liuchong/hoverstare/tree/master/specs">
-            <strong>Specs</strong>
-            <span>The milestone plan and implementation contracts behind the project.</span>
+          <a href="pages/guide.html#ch5">
+            <div>
+              <span class="chapter-num">第 5 章</span>
+              <strong>HoverStare in Action</strong>
+            </div>
+            <span>五大实战剧本：自动审查闭环、主备切换、6 引擎混投、Issue→PR→Merge 与断点迁移。</span>
+          </a>
+          <a href="pages/guide.html#ch6">
+            <div>
+              <span class="chapter-num">第 6 章</span>
+              <strong>经典技术案例剖析</strong>
+            </div>
+            <span>六个真实工程踩坑：Gemini 角色内回包、单竖线 DSML 双防线、零信任沙箱、跨版本旗标探测等。</span>
+          </a>
+          <a href="pages/guide.html#ch7">
+            <div>
+              <span class="chapter-num">第 7 章</span>
+              <strong>场景配方与排障手册</strong>
+            </div>
+            <span>五套复制即用团队配方，以及“症状 → 根因 → 排查 → 修复”十四项故障诊断矩阵。</span>
+          </a>
+          <a href="https://github.com/liuchong/hoverstare/blob/master/docs/guide/README.md">
+            <div>
+              <span class="chapter-num">Markdown 离线正书</span>
+              <strong>GitHub 仓库全文书稿</strong>
+            </div>
+            <span>直接浏览仓库 <code>docs/guide/</code> 章节、<code>deploy.md</code>、<code>pipeline.md</code> 与 <code>specs/</code>。</span>
           </a>
         </div>
       </section>
     </main>
 
     <footer class="site-footer">
-      <span>HoverStare</span>
-      <a href="https://license.pub/1pl/">1PL License</a>
-      <a href="https://crates.io/crates/hoverstare">crates.io</a>
-      <a href="https://github.com/liuchong/hoverstare/actions">GitHub Actions</a>
+      <div class="footer-links">
+        <strong>HoverStare</strong>
+        <a href="pages/guide.html">在线使用指南</a>
+        <a href="https://github.com/liuchong/hoverstare/blob/master/docs/guide/README.md">Markdown 手册</a>
+        <a href="https://github.com/liuchong/hoverstare/blob/master/docs/deploy.md">Serve 部署</a>
+        <a href="https://github.com/liuchong/hoverstare">GitHub</a>
+        <a href="https://crates.io/crates/hoverstare">crates.io</a>
+        <a href="https://license.pub/1pl/">1PL License</a>
+      </div>
+      <span class="footer-status" data-eli-status>页面交互源码：pages/site.eli（等待浏览器端 Eliscript 0.1.5 编译挂载）</span>
     </footer>
 
-    <script src="pages/app.js"></script>
+    <script type="text/eliscript" src="pages/site.eli"></script>
+    <script type="module">
+      import { mountEliscriptScripts } from "https://unpkg.com/eliscript@0.1.5/dist/browser/host.mjs";
+      const BASE = "https://unpkg.com/eliscript@0.1.5/";
+      await mountEliscriptScripts(document, {
+        resolveExternal: (s) =>
+          s.startsWith("eliscript/") ? BASE + s.slice("eliscript/".length) : null,
+      });
+    </script>
   </body>
 </html>

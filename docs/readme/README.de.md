@@ -1,13 +1,15 @@
 <p align="center">
-  <img src=".github/assets/logo.svg" width="128" alt="hoverstare logo" />
+  <img src="../../.github/assets/logo.svg" width="128" alt="hoverstare logo" />
   <h1 align="center">HoverStare</h1>
   <p align="center">
-    <b>KI-Code-Review, das dein Repository wirklich liest.</b>
+    <b>KI-Code-Review, das wirklich das ganze Repository liest — und PRs direkt im Thread baut.</b>
   </p>
   <p align="center">
-    <i>Der Name stammt aus dem Filmgag „凌空瞪“ von Stephen Chow: ein losgelöster Augapfel, der in der Luft schwebt und einen anstarrt.</i>
+    <i>Benannt nach dem Stephen-Chow-Gag „凌空瞪“ — ein schwebendes Auge mit scharfem Blick auf Ihren Code.</i>
   </p>
   <p align="center">
+    <a href="https://liuchong.org/hoverstare/"><img src="https://img.shields.io/badge/docs-GitHub%20Pages-1a7f37" alt="Website & Pages" /></a>
+    <a href="../../docs/guide/README.md"><img src="https://img.shields.io/badge/handbook-7--Chapter%20Guide-0f5c28" alt="Handbook" /></a>
     <a href="https://github.com/liuchong/hoverstare/actions/workflows/ci.yml"><img src="https://github.com/liuchong/hoverstare/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <a href="https://github.com/liuchong/hoverstare/releases"><img src="https://img.shields.io/github/v/release/liuchong/hoverstare" alt="release" /></a>
     <a href="https://crates.io/crates/hoverstare"><img src="https://img.shields.io/crates/v/hoverstare" alt="crates.io" /></a>
@@ -25,64 +27,39 @@
 
 <br/>
 
-HoverStare ist ein KI-Code-Review-Bot für GitHub-Pull-Requests, geschrieben in
-Rust und ausgeliefert als einzelne statische Binärdatei, die als GitHub Action
-läuft. Statt den Diff in einem Zug an ein Modell zu werfen, **liest der
-Reviewer dein Repository wie ein Mensch** — öffnet Kontextdateien, sucht
-Aufrufstellen per grep, vergleicht mit dem Basis-Branch — bevor er etwas
-meldet. Ein Mehrfach-Voting plus unabhängiger Verifizierer hält falsch
-Positive niedrig, und jeder Befund wird über Commits hinweg verfolgt, bis er
-behoben ist.
+HoverStare ist ein in Rust geschriebener, als einzelne statische Binärdatei ausgelieferter KI-Code-Review- und Entwicklungs-Agent für GitHub. Statt nur einen nackten Diff zu prüfen, liest HoverStare mit Nur-Lese-Werkzeugen den Kontext im Repository, lässt mehrere Prüfpässe inklusive unabhängigem Verifier abstimmen und verfolgt offene Befunde per Fingerabdruck über Pushes hinweg bis zur Behebung.
+
+---
 
 ## Warum HoverStare?
 
-- 🔍 **Repo-bewusst statt nur Diff.** Das Modell bekommt schreibgeschützte
-  Werkzeuge (`read_file` / `grep` / `glob` / `show_base_file`) und prüft
-  Verdachtsfälle vor der Meldung nach. Es findet Bugs, die *außerhalb* des
-  Diffs liegen — z. B. eine geänderte Funktion, deren Aufrufer zwei Dateien
-  weiter brechen.
-- 🗳️ **Mehrfach-Voting + Verifizierer.** Drei unabhängige Durchläufe
-  (Korrektheit / Nebenläufigkeit / Sicherheit) stimmen über Befunde ab;
-  Befunde mit nur einer Stimme müssen einen unabhängigen Verifizierer mit
-  Werkzeugzugriff bestehen.
-- 📌 **Präzise Inline-Kommentare.** Zeilennummern werden gegen den echten Diff
-  validiert und auf den nächsten gültigen Ankerpunkt gesnappt — Kommentare
-  landen exakt dort, wo der Bug ist.
-- 🔁 **Inkrementelle Reviews.** Nach einem Fix reviewt HoverStare nur das Delta,
-  markiert behobene Befunde als resolved (oder hinterlässt „✅ Fix bestätigt")
-  und wiederholt sich nie.
-- 🛡️ **Fail-open by Design.** Netzwerkprobleme, Rate-Limits oder ein
-  unzuverlässiges Modell blockieren niemals deine CI.
-- 🔑 **BYOK.** Eigener Schlüssel: Anthropic oder jeder OpenAI-kompatible
-  Endpoint (Kimi, DeepSeek, OpenRouter, …). Code geht direkt an deinen
-  Anbieter.
+- 🔍 **Repository-Kontext statt reinem Diff.** `read_file`, `grep`, `glob`, `list_dir`, `show_base_file` und `git_log` prüfen Aufrufer außerhalb des Diffs.
+- 🗳️ **Multi-Pass-Abstimmung + Verifier.** Parallele Linsen clustern Befunde; Einzelstimmen müssen einen schema-geprüften Verifier bestehen (`confidence >= 0.6`).
+- 📌 **Präzises inkrementelles Tracking.** Zeilenanker werden validiert; folgende Pushes prüfen nur das Delta und lösen behobene Threads auf.
+- 🔌 **6 Engines & Multi-Provider-Umschaltung.** Kombinieren Sie `builtin`, `claude`, `codex`, `agy`, `opencode` und `pi` über ein lokales Loopback-Relay (`127.0.0.1:0`) mit Stream-IR-Übersetzung und Failover.
+- 🛠️ **Issue-zu-PR-Entwicklungsmodus.** In Issues planen, mit `@hoverstare go` eine PR eröffnen, Aufgaben einreihen, GPG-signieren und per `@hoverstare merge` abschließen.
+- 🛡️ **Fail-open-CI-Sicherheit.** Konfigurationsfehler brechen sofort ab (`exit 1`), LLM-/Netzwerkfehler blockieren keine CI (`exit 0`), externe CLIs laufen unter `env_clear()`.
 
-## Wie es funktioniert
+---
+
+## Funktionsweise
 
 ```mermaid
 flowchart LR
-    A[PR opened / synchronized] --> B{skip?}
-    B -->|draft / bot / empty diff| Z((exit 0))
-    B --> C[fetch diff]
-    C --> D{prior review?}
-    D -->|yes| E[delta diff]
-    D -->|no| F[full diff]
-    E --> G
-    F --> G["N parallel review passes<br/>(read-only repo tools)"]
-    G --> H[cluster & vote]
-    H --> I[verifier pass]
-    I --> J[validate & anchor lines]
-    J --> K["post review<br/>+ resolve fixed threads<br/>+ status checks"]
+    A[PR / Kommentar / CLI] --> B[Dreischichtiges Routing]
+    B -->|builtin| C[Nativer 4-Protokoll-Client]
+    B -->|claude / codex / agy / opencode / pi| D["Loopback-Relay (127.0.0.1:0)<br/>Pass-through / Stream-IR + Failover"]
+    D --> E["Isolierte CLI (env_clear + killpg-Timeout)"]
+    C --> F[Abstimmung / Verifier / Dev-Schleife]
+    E --> F
+    F --> G["SessionHub (notebook.jsonl · wip-Patch)<br/>+ Inline-Review / signierter Commit"]
 ```
 
-Jeder Inline-Kommentar trägt einen versteckten Fingerabdruck (Hash aus
-`Pfad + Codezeile + Titel`). Beim nächsten Push vergleicht HoverStare mit seinem
-vorherigen Review, fragt das Modell, welche offenen Befunde behoben sind, und
-behandelt diese Threads — immun gegen Zeilennummern-Drift.
+---
 
 ## Schnellstart (2 Minuten)
 
-**1. Workflow hinzufügen** — `.github/workflows/hoverstare.yml`:
+**1. `.github/workflows/hoverstare.yml` anlegen**
 
 ```yaml
 name: HoverStare
@@ -100,7 +77,6 @@ permissions:
   statuses: write
 
 concurrency:
-  # 不含 @hoverstare 的评论事件给独立组名，避免无意义的 run 取消正在跑的审查
   group: >-
     hoverstare-${{
       (github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment')
@@ -122,252 +98,130 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           OPENAI_API_KEY: ${{ secrets.HOVERSTARE_LLM_KEY }}
           OPENAI_BASE_URL: ${{ vars.HOVERSTARE_LLM_BASE_URL }}
-          HOVERSTARE_MODEL: ${{ vars.HOVERSTARE_MODEL }}   # z. B. kimi-for-coding
+          HOVERSTARE_MODEL: ${{ vars.HOVERSTARE_MODEL }}
 ```
 
-**2. LLM-Zugangsdaten konfigurieren** (eine Option):
+**2. LLM-Schlüssel hinterlegen**: `ANTHROPIC_API_KEY` oder `OPENAI_API_KEY` + `OPENAI_BASE_URL` + `HOVERSTARE_MODEL`, oder benannte `[providers.*]` in `.github/hoverstare.toml` (Details in [Kapitel 3](../../docs/guide/03-command-and-config-reference.md)).
 
-| Anbieter | Einstellungen |
-|---|---|
-| **Anthropic** | Secret `ANTHROPIC_API_KEY` (Standardmodell `claude-sonnet-4-6`) |
-| **OpenAI-kompatibel** (Kimi, DeepSeek, OpenRouter…) | Secret `OPENAI_API_KEY`, Variable `OPENAI_BASE_URL` (z. B. `https://api.kimi.com/coding/v1`), Modellname via `HOVERSTARE_MODEL` oder `model` in `.github/hoverstare.toml` |
+---
 
-> ⚠️ Bei einem OpenAI-kompatiblen Endpoint **musst** du den Modellnamen
-> setzen — das Standardmodell `claude-sonnet-4-6` existiert dort nicht.
+## Häufige Befehle
 
-**3. (Optional) Repo-Konfiguration** — `.github/hoverstare.toml`, alle Felder optional:
+| Befehl | Ort | Wirkung |
+|---|---|---|
+| `@hoverstare review` | PR | Vollständiges Re-Review erzwingen |
+| `@hoverstare explain` | PR / Thread | Befund verständlich erklären |
+| *Antwort im Befund-Thread* | PR-Thread | Rückfrage ohne `@hoverstare`-Präfix |
+| `@hoverstare providers` | PR / Issue | Redigierte Provider-Statustabelle anzeigen |
+| `@hoverstare use <target>` / `use default` | PR | Thread-Route speichern oder zurücksetzen |
+| `@hoverstare --with claude@main review` | PR / Issue | Einmalige Routen-Überschreibung |
+| `@hoverstare go` | Issue | Branch anlegen und PR zum Plan eröffnen |
+| `@hoverstare <Aufgabe>` | PR | Entwicklungsrunde in PR-Warteschlange einreihen |
+| `@hoverstare queue` / `@hoverstare merge` | PR | Warteschlange prüfen / Squash-Merge ausführen |
+
+```bash
+hoverstare providers
+hoverstare rules check src/pipeline.rs
+hoverstare review --repo owner/repo --pr 123 --preview
+hoverstare review --repo owner/repo --pr 123 --dry-run --route agy@main
+hoverstare session export --scope pr-31 --out pr31-bundle.json
+```
+
+---
+
+## Austauschbare Engines, Multi-Provider-Routing & Session-Kontinuität
+
+### Benannte Provider und dreischichtiges Routing
+
+9 eingebaute Presets (`openai`, `openai-chat`, `anthropic`, `gemini`, `deepseek`, `kimi`, `openrouter`, `commandcode`, `opencode-go`) definieren `[providers.*]` ohne Klartextschlüssel (`auth = "api_key"` in Phase 1). Rangfolge: CLI → `--with` → PR-Marker → ENV → TOML.
 
 ```toml
-model = "kimi-for-coding"             # Haupt-Review-Modell
-reformat_model = "kimi-for-coding-highspeed"  # günstiges Modell für Ausgabe-Reparatur
-passes = 3                            # parallele Durchläufe; 1 deaktiviert Voting
-verify = true                         # Verifizierer für Ein-Stimmen-Befunde
-severity_threshold = "medium"         # darunter → nur Nitpicks-Abschnitt
-ignore = ["*.lock", "**/dist/**", "**/*.min.js"]
-max_diff_kb = 400                     # Diff-Budget (prioritätsgesteuerte Kürzung)
-max_tool_calls = 20                   # Werkzeug-Budget der Agentenschleife
-timeout_secs = 900
-review_drafts = false
-fail_closed = false                   # true → Analysefehler lassen CI fehlschlagen
-status_checks = false                 # hoverstare / hoverstare-findings Checks schreiben
-report_coverage = true                # Abdeckung (geprüfte/Einheiten gesamt) im Review-Text nennen
-select_strict = false                 # zusätzlich Geheimnisse, Vendor-/Artefaktpfade, unbekannte Typen überspringen
-group_units = false                   # Sprachvarianten / Migrationspaare / Testdateien zu einer Einheit zusammenfassen
-rule_packs = true                   # sprachspezifische Prüfpunkte nach Dateityp einspielen
-max_rule_packs = 2                    # höchstens so viele Pakete pro Datei
-language = "en"        # Ausgabesprache: en/zh-CN/ru/fr/de/es
-set_temperature = true                # false für Endpoints, die nur Standard-Temperatur akzeptieren
-thinking = "enabled"
-reasoning_effort = "medium"
-context_tokens = 1000000
-compaction = true
-compaction_threshold_ratio = 0.75
-compaction_keep_ratio = 0.25
-summary_max_chars = 4000
-max_rounds = 0
-max_output_tokens = 0                 # Ausgabelimit pro Aufruf; 0 = aus dem Fenster abgeleitet (window/16, min 4096, max 65536); Reasoning-Tokens zählen mit
-commit_identity = "coauthor"          # Commit-Identität: author (Auslöser) / bot (hoverstare[bot]) / coauthor (Auslöser + Co-Authored-by); Standard coauthor
-commit_author = ""                   # optional "Name <email>"; leer nutzt <login>@users.noreply.github.com
-instructions = ""                     # team-spezifischer Review-Fokus, wird in den Systemprompt injiziert
-```
-
-## Repository-Anweisungen
-
-HoverStare liest Regeldateien des Repos und wendet sie auf Reviews an
-(sie ergänzen, überschreiben aber niemals die eingebauten Kernregeln). Priorität:
-
-1. `hoverstare.md` / `.hoverstare.md` / `.hoverstare/*.md` / `.github/hoverstare.md`
-2. `AGENTS.md`
-3. `.github/copilot-instructions.md`, `CLAUDE.md`, `.cursorrules`
-
-Dateien werden **aus dem Basis-Branch** gelesen (ein PR, der AGENTS.md ändert,
-kann keine Anweisungen einschleusen). Kern-Sicherheitsregeln (Read-only-Tools,
-gezielte Verifikation, nur Defekte, JSON-Vertrag) sind nicht überschreibbar.
-
-## Optional: Markenidentität (Veröffentlichung als eigener Bot)
-
-Standardmäßig erscheinen Reviews als `github-actions[bot]` — eine
-`GITHUB_TOKEN`-Einschränkung, und **der empfohlene Modus für die meisten**
-(keine Extrakonfiguration).
-
-Markenidentität gewünscht? Registriere **deine eigene** GitHub App
-(5 Minuten, ohne Server — Token-Austausch läuft innerhalb von GitHub Actions):
-
-1. Erstelle eine GitHub App unter *Settings → Developer settings → GitHub Apps*
-   (Webhook **aus**; Berechtigungen: contents read, pull-requests write,
-   issues write, commit statuses write) und installiere sie im Repo
-2. Hinterlege App ID und private key als Secrets `APP_ID` / `APP_PRIVATE_KEY`
-3. Übergib sie:
-
-```yaml
-      - uses: liuchong/hoverstare@v0.1.1
-        with:
-          app_id: ${{ secrets.APP_ID }}
-          app_private_key: ${{ secrets.APP_PRIVATE_KEY }}
-```
-
-Reviews erscheinen dann als **deine-app[bot]**, und `resolveReviewThread`
-funktioniert ohne die `GITHUB_TOKEN`-Einschränkung (kein `GH_PAT` nötig).
-
-> Die Zero-Config-Identität `hoverstare[bot]` für alle ist als optionaler
-> selbst-hostbarer Webhook-Dienst `hoverstare serve` geplant.
-
-## `@hoverstare`-Befehle
-
-In einem PR posten (nur Repo-Kollaboratoren):
-
-| Befehl | Wirkung |
-|---|---|
-| `@hoverstare review` | Erzwingt ein komplettes Re-Review |
-| `@hoverstare explain` | Antwortet im Thread mit einer verständlichen Erklärung des Befunds |
-| Im Thread eines Befunds antworten | Den Befund mit HoverStare im Thread diskutieren — kein `@mention` nötig |
-| `@hoverstare help` | Befehlsliste |
-
-## Entwicklungsmodus: Issues & PRs als KI-IDE
-
-HoverStare kann auch *entwickeln* — Issues und PRs werden zu einer dialoggesteuerten Entwicklungsumgebung (spec 11/12). Kein Automatisierungskleber, der auf Events reagiert, sondern ein Ort, an dem du das Feature wirklich von Anfang bis Ende baust.
-
-### Der Weg eines Features
-
-**Issue-Hauptlinie** — lege ein Issue mit `@hoverstare` an:
-
-1. Es untersucht das Repo und antwortet mit Analyse + Plan (als Kommentar).
-2. Diskutiere einfach durch Antworten; jede Runde wird im Thread beantwortet.
-3. `@hoverstare go` — es erstellt einen Branch, implementiert, pusht und öffnet einen PR (mit `Closes #N`).
-
-**PR-Hauptlinie** — auf jedem PR dieses Repos:
-
-- `@hoverstare <Anweisung>` — es checkt den PR-Branch aus, entwickelt, committet (Conventional Commits, Autor `hoverstare[bot]`), pusht zurück auf den Branch und berichtet per Kommentar. Runden, die ihr Budget ausschöpfen, setzen sich selbst fort (max. 10 Runden pro PR).
-- Menschen können per direktem Commit auf dem Branch nachjustieren — die nächste Runde synchronisiert immer zuerst mit dem Remote-Stand und überschreibt deine Commits nie.
-- `@hoverstare merge` — sobald die Checks grün sind und keine Konflikte bestehen, mergt es per Squash **und löscht den Quell-Branch**.
-
-### Einrichtung
-
-1. **Workflow**: füge die Trigger `issues` und `pull_request_review` hinzu und vergib `contents: write` + `issues: write`. `.github/workflows/hoverstare.yml` in diesem Repo ist ein vollständiges Beispiel.
-2. **Tokens** (zwei Aufgaben, zwei Tokens):
-   - *Identität* (Kommentare, Reviews, PRs öffnen): das Standard-`GITHUB_TOKEN` oder ein GitHub-App-Token für die Identität `hoverstare[bot]`.
-   - *Schreiboperationen* (git push, merge, Branch löschen): ein PAT über den Input `gh_pat` oder eine App mit `contents: write`. Pushes mit dem Standard-`GITHUB_TOKEN` lösen **keine** CI aus, Required Checks würden auf Bot-Commits nie laufen.
-3. **Berechtigungen** (optional): deklariere in `.github/hoverstare.toml` `[permissions]`, wer was darf (spec 12). Defaults: Auto-Review für anyone, `review`/`develop` für collaborator, `merge` für write.
-
-### Hinweise
-
-- Nur Repo-Collaborators können Befehle erteilen; Fork-PRs sind ausgeschlossen.
-- CI für vom Bot geöffnete PRs kann **1 workflow awaiting approval** zeigen.
-  Das ist GitHubs Maintainer-Freigabe (siehe FAQ), kein fehlender LLM-Schlüssel.
-- Große Aufgaben werden in budgetierte Runden geschnitten; der Bot setzt sich selbst fort (max. 10 Runden pro PR). Er kann keine Builds oder Tests ausführen — CI-Fehler werden als Anweisungen an die nächste Runde weitergereicht.
-
-## Erweiterbare Agenten, Multi-Provider-Routing & Sitzungskontinuität
-
-HoverStare unterstützt in `.github/hoverstare.toml`, dreistufiges Routing, optionale externe CLI-Engines (`builtin`, `claude`, `codex`, `agy`, `opencode`, `pi`) über ein lokales Loopback-Protokoll-Relay (`127.0.0.1:0`) sowie zustandsbasierte Wiederaufnahme (`notebook.jsonl`, `handoff.json`, `wip-round-N.patch`). Phase 1 unterstützt `auth = "api_key"`.
-
-### Benannte Provider & dynamisches Umschalten
-
-```toml
-[providers.primary]
+[providers.cc-ds]
 preset = "commandcode"
 api_key_env = "HOVERSTARE_COMMANDCODE_API_KEY"
 
-[providers.backup]
+[providers.opencode-ds]
 preset = "opencode-go"
 api_key_env = "HOVERSTARE_OPENCODE_GO_API_KEY"
 
 [routing]
-default = "builtin@primary"
-fallback = ["backup"]
+default = "builtin@cc-ds"
+fallback = ["opencode-ds"]
 ```
 
-- `@hoverstare providers` / `hoverstare providers`: schreibgeschützte Statusübersicht ohne Schlüssel.
-- `@hoverstare use <engine@profile>` / `use default`: persistente Routenwahl im Thread.
-- `@hoverstare --with <engine@profile> ...`: einmalige Überschreibung für einen Befehl.
+### Externe CLI-Agents & Loopback-Relay
 
-### Externe CLI-Agenten & Sitzungsexport
+Bei `[agents] allow_exec = true` laufen `claude`, `codex`, `agy`, `opencode` und `pi` mit `env_clear()`, isolierten Profilen, Capability-Probing, Fork-PR-Schutz und `killpg`-Timeouts gegen das lokale `127.0.0.1:0`-Relay.
 
-Externe Prozesse laufen mit `env_clear()`, isolierten Home-/Konfigurationsverzeichnissen, Einmal-Relay-Token, CI-Timeouts per `killpg`, `HEAD`-Schutz sowie `hoverstare session export|import`.
+### Engine-übergreifende Sessions & Wiederaufnahme
+
+`SessionHub` speichert `notebook.jsonl`, `handoff.json`, `context-packet.md`, `vendors/` und `artifacts/wip-round-N.patch`. Bei Fehlern werden WIP-Patch und Lessons Learned für Neustarts gesichert; `hoverstare session export|import` portiert Sessions.
+
+---
+
+## Develop-Modus: Issues & PRs als KI-IDE
+
+### Ablauf einer Funktion
+
+Planung im Issue mit `@hoverstare`, Übergabe per `@hoverstare go`, serialisierte `@hoverstare <Aufgabe>`-Runden (bis zu 10 selbstfortsetzende Runden) und Abschluss per `@hoverstare merge`.
+
+### Einrichtung & Bot-Identität
+
+`contents: write` und `issues: write` vergeben; `app_id`/`app_private_key` liefert `hoverstare[bot]`, `gh_pat` ermöglicht CI-Trigger nach Bot-Pushes. Siehe [docs/web-ide.md](../../docs/web-ide.md) und [docs/deploy.md](../../docs/deploy.md).
+
+### Hinweise & GPG-Signatur
+
+Nur Projektmitarbeiter können Aktionen auslösen. Konfigurieren Sie `commit_identity`, `commit_author` und `HOVERSTARE_GPG_PRIVATE_KEY` für grüne **Verified**-Commits.
+
+---
+
+## HoverStare in Action
+
+Fünf komplette End-to-End-Übungen finden Sie in [Kapitel 5 · HoverStare in Action](../../docs/guide/05-in-action.md) sowie sechs Technik-Fallstudien in [Kapitel 6](../../docs/guide/06-case-studies.md).
+
+---
+
+## Repository-Anweisungen
+
+Anweisungen (`hoverstare.md` / `.hoverstare/*.md` → `AGENTS.md` → `CLAUDE.md` / `.cursorrules`) werden ausschließlich **vom Base-Branch** gelesen, um Prompt-Injection aus PRs auszuschließen.
+
+---
+
+## Vollständiges Handbuch
+
+Das 7-teilige Handbuch ([Interaktive Pages-Ansicht](https://liuchong.org/hoverstare/pages/guide.html) · [Inhaltsverzeichnis](../../docs/guide/README.md)): [Kap. 1](../../docs/guide/01-introduction.md) · [Kap. 2](../../docs/guide/02-common-commands.md) · [Kap. 3](../../docs/guide/03-command-and-config-reference.md) · [Kap. 4](../../docs/guide/04-features-deep-dive.md) · [Kap. 5](../../docs/guide/05-in-action.md) · [Kap. 6](../../docs/guide/06-case-studies.md) · [Kap. 7](../../docs/guide/07-scenarios-and-troubleshooting.md). Weiteres: [Pipeline](../../docs/pipeline.md) · [Serve](../../docs/deploy.md) · [Threat Model](../../docs/threat-model.md).
+
+---
 
 ## FAQ
 
-**Berechtigungsfehler beim Veröffentlichen?**
-Prüfe die `permissions` im Workflow (`pull-requests: write` erforderlich) und
-ob unter *Settings → Actions → General → Workflow permissions* "Read and
-write" gesetzt ist.
+- **`model not found`?** Bei OpenAI-kompatiblen APIs muss ein Modell angegeben werden.
+- **400 invalid temperature?** `set_temperature = false` setzen.
+- **`1 workflow awaiting approval`?** Mitarbeiter-PAT in `gh_pat` hinterlegen; siehe [Kapitel 7](../../docs/guide/07-scenarios-and-troubleshooting.md).
 
-**"model not found"?**
-Du hast einen OpenAI-kompatiblen Endpoint, aber keinen Modellnamen gesetzt.
-Setze `HOVERSTARE_MODEL` (oder `model` in `hoverstare.toml`).
-
-**400 / invalid temperature?**
-Dein Endpoint akzeptiert nur die Standard-Temperatur. Setze
-`set_temperature = false` in `hoverstare.toml`.
-
-**Behobene Befunde werden nicht aufgelöst?**
-Eine Plattform-Einschränkung von GitHub: Der Standard-`GITHUB_TOKEN` kann
-`resolveReviewThread` nicht aufrufen. HoverStare antwortet dann mit „✅ Fix
-bestätigt" im Thread. Für vollständiges Resolve hinterlege einen klassischen
-PAT (`repo`-Scope) als Secret `GH_PAT` und übergib ihn im Workflow-Env.
-
-**GitHub Enterprise?**
-Setze `GITHUB_API_URL=https://<dein-ghe-host>/api/v3`.
-
-**`@hoverstare merge` schlägt mit 403 fehl?**
-Der Merge-Endpunkt braucht `contents: write`. Übergib ein PAT über `gh_pat` oder gib der GitHub App Contents: Read and write (und akzeptiere das Upgrade in der Installation).
-
-**Gelbes Banner „1 workflow awaiting approval“ / Checks bei action_required?**
-Das ist GitHubs Freigabe-Tor für `pull_request`-Workflows, kein HoverStare-Fehler
-und kein fehlendes Secret.
-
-GitHub prüft **sowohl** den PR-Autor **als auch** den Actor des auslösenden
-Events. Das sind verschiedene Konten: gemergte `hoverstare[bot]`-PRs vertrauen
-nur der App-Identität (das Öffnen des PR zeigt das Banner nicht mehr). Ein
-späterer Commit **aus einem Workflow** wird oft `github-actions[bot]`
-zugeschrieben — ein anderes Konto ohne gemergten PR — daher verlangt die
-Standardrichtlinie die Freigabe bei **jedem solchen Push**. Ein Ein-Commit-PR
-trifft den zweiten Fall nicht; mit `GH_PAT` pusht der Collaborator, und
-`continue`-Runden lösen das Tor nicht aus.
-
-Erkennen: `gh run list --jq '.[]|select(.conclusion=="action_required")'`.
-Entsperren: **Approve workflows to run**, oder
-`gh api -X POST repos/OWNER/REPO/actions/runs/RUN_ID/approve`.
-Vermeiden: Collaborator-PAT als `gh_pat`/`GH_PAT` für Push; Kommentare und PR
-bleiben die App. Nur die App zum Pushen (der heutige Fallback) vereinheitlicht
-den CI-Actor nicht — GitHub bleibt bei `github-actions[bot]`. Die gelockerte
-Fork-PR-Richtlinie hat dieses Tor im selben Repo nicht übersprungen. Kein
-`pull_request_target` nur zum Auto-Approven.
-
-**Eine go/dev-Runde meldet „keine Änderungen, kein PR erstellt“?**
-Meist war die Aufgabe zu vage für eine budgetierte Runde. Antworte mit einer schärferen, kleineren Anweisung (welche Dateien, Akzeptanzkriterien) und starte `go` erneut — im Kommentar des Bots steht, was er tatsächlich getan hat.
+---
 
 ## Lokale Entwicklung
 
 ```bash
-# Auswahl ansehen, ganz ohne Modellaufruf (kein API-Schlüssel nötig)
-cargo run -- review --repo owner/repo --pr 123 --preview
 cargo run -- review --repo owner/repo --pr 123 --preview --format json
-
-# Maschinenlesbares Ergebnis eines echten Laufs (Vertrag: specs/16)
-cargo run -- review --repo owner/repo --pr 123 --format json
-cargo run -- review --repo owner/repo --pr 123 --format sarif --output out/result.sarif
-# Vollständiges Review eines öffentlichen PRs als Dry-Run (ohne Veröffentlichung)
-export OPENAI_API_KEY=... OPENAI_BASE_URL=... HOVERSTARE_MODEL=...
 cargo run -- review --repo owner/repo --pr 123 --dry-run
-
-# Lokale Diff-Datei reviewen (gibt die Werkzeug-Aufrufspur aus)
-cargo run --example local_review -- path/to.diff [base_ref]
-
-cargo test                                   # Unit- + httpmock-Vertragstests
-cargo clippy --all-targets -- -D warnings
-cargo fmt
+cargo test
+cargo clippy --workspace --all-targets -- -D warnings
+./scripts/verify-all.sh --strict
 ```
 
-Specs und Meilensteinplan liegen in [`specs/`](../../specs/0018-index.md) — die
-Single Source of Truth für Design-Entscheidungen.
+---
 
 ## Mitwirken
 
-Qualitätsprüfungen, Commit-Nachrichten-Konvention und PR-Review-Prozess stehen in [`CONTRIBUTING.md`](../../CONTRIBUTING.md).
+Details zu Qualitätsgates, Commit-Stil und Spec-First-Prozess stehen in [`CONTRIBUTING.md`](../../CONTRIBUTING.md).
+
+---
 
 ## Star-Verlauf & Mitwirkende
 
-Täglich automatisch aktualisiert von [RepoScope](https://github.com/liuchong/reposcope) — Commits gehen in den Orphan-Branch `reposcope`, niemals in `master`.
+Täglich aktualisiert durch [RepoScope](https://github.com/liuchong/reposcope) auf dem Branch `reposcope`.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/liuchong/hoverstare/reposcope/assets/reposcope/star-history-dark.svg">
@@ -375,6 +229,8 @@ Täglich automatisch aktualisiert von [RepoScope](https://github.com/liuchong/re
 </picture>
 
 ![Contributors](https://raw.githubusercontent.com/liuchong/hoverstare/reposcope/assets/reposcope/contributors.svg)
+
+---
 
 ## Lizenz
 

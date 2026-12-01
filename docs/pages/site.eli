@@ -1,0 +1,393 @@
+;; HoverStare — project Pages interactions compiled live in the browser from Eliscript.
+;;
+;; All interactive logic on `docs/index.html` and `docs/pages/guide.html` lives
+;; here: clipboard copy, common command tabs, progressive config switcher,
+;; 3-layer route & Loopback Relay simulator, CLI/mention command builder, and
+;; provider preset protocol filter.
+
+(module hoverstare.pages.site
+  (import "eliscript/platform/browser"
+          browserCapabilities browserDocument)
+
+  (defconst capabilities
+    (browserCapabilities globalThis.globalThis (js-array "document")))
+  (defconst page (browserDocument capabilities))
+
+  ;; ------------------------------------------------------------- host helpers
+
+  (defun field (object name)
+    (get object name))
+
+  (defun set-field (object name value)
+    (Reflect/set object name value))
+
+  (defun text-of (element)
+    (field element "textContent"))
+
+  (defun set-text (element value)
+    (set-field element "textContent" (str value)))
+
+  (defun trimmed (value)
+    (js-call (str value) :trim))
+
+  (defun nodes (selector)
+    (Array/from (js-call page :querySelectorAll selector)))
+
+  (defun node (selector)
+    (js-call page :querySelector selector))
+
+  (defun present? (value)
+    (not (nil? value)))
+
+  (defun same? (left right)
+    (Object/is left right))
+
+  (defun attr (element name)
+    (js-call element :getAttribute name))
+
+  (defun set-attr (element name value)
+    (js-call element :setAttribute name (str value)))
+
+  (defun set-selected (element selected)
+    (set-attr element "aria-selected" (if selected "true" "false")))
+
+  (defun watch (element event handler)
+    (js-call element :addEventListener event handler))
+
+  (defun each (values handler)
+    (let ((index 0)
+          (total (js-length values)))
+      (while (< index total)
+        (funcall handler (js-nth index values))
+        (setq index (1+ index)))))
+
+  ;; ------------------------------------------------------------- clipboard copy
+
+  (defun write-clipboard (text)
+    (let ((clipboard (field globalThis.navigator "clipboard")))
+      (when (and (present? clipboard)
+                 (present? (field clipboard "writeText")))
+        (try
+          (let ((pending (js-call clipboard :writeText text)))
+            (when (and (present? pending)
+                       (present? (field pending "catch")))
+              (js-call pending :catch (lambda (err) nil))))
+          (catch err nil)))))
+
+  (defun bind-copy-buttons ()
+    (each (nodes "[data-copy-command], [data-copy-target]")
+          (lambda (button)
+            (let ((original (trimmed (text-of button))))
+              (watch button "click"
+                     (lambda (event)
+                       (let* ((target-sel (attr button "data-copy-target"))
+                              (target-el (if (and (present? target-sel)
+                                                  (not (= target-sel "")))
+                                             (node target-sel)
+                                           nil))
+                              (payload (if (present? target-el)
+                                           (trimmed (text-of target-el))
+                                         (or (attr button "data-copy-command") ""))))
+                         (when (not (= payload ""))
+                           (write-clipboard payload)
+                           (js-call (field button "classList") :add "copied")
+                           (set-text button "已复制")
+                           (globalThis.setTimeout
+                             (lambda ()
+                               (js-call (field button "classList") :remove "copied")
+                               (set-text button (if (= original "") "复制" original)))
+                             1500)))))))))
+
+  ;; --------------------------------------------------------- scenario switcher
+
+  (defun scenario-table ()
+    (js-object
+      "review" (js-object
+                 "cmd" "# 触发全量重审（忽略上轮增量断点）\n@hoverstare review\n\n# 就某条发现请模型用只读工具调查后白话解释\n@hoverstare explain 为什么 samples 为空会在这里崩溃？\n\n# 也可直接在行内发现线程回复，无需 @hoverstare"
+                 "note" "审查仅开放只读仓库工具（read_file/grep/glob/list_dir/show_base_file/git_log）；低于阈值的意见自动折叠入 Nitpicks。")
+      "providers" (js-object
+                    "cmd" "# 1. 只读查看全部 [providers.*] 与当前就绪状态（不打印密钥）\n@hoverstare providers\n\n# 2. 将当前 PR 后续所有回合默认切换至备援通道\n@hoverstare use opencode-ds\n\n# 3. 测试完成，恢复 .github/hoverstare.toml 默认配置\n@hoverstare use default"
+                    "note" "切换动作会写入隐藏标记 <!-- hoverstare-route:... -->，后续 review/explain/develop 自动继承，主链路首字节前失败还能沿 fallback 容灾。")
+      "engines" (js-object
+                  "cmd" "# 六大引擎随时单次点名出场（--with 须紧接在命令前）\n@hoverstare --with claude@cc-ds review\n@hoverstare --with codex@cc-ds review\n@hoverstare --with agy@cc-ds review\n@hoverstare --with opencode@cc-ds review\n@hoverstare --with pi@cc-ds review"
+                  "note" "所有外部 CLI 引擎都在 env_clear() + 隔离 HOME 下仅直连进程内 127.0.0.1:0 Loopback Relay，真实密钥绝不进入子进程环境。")
+      "develop" (js-object
+                  "cmd" "# Issue 主线：先探讨方案，共识后一键建立分支与 PR\n@hoverstare 请调研 src/routing.rs 路由结构并给修改方案\n@hoverstare go\n\n# PR 主线：排队开发指令、查队列与检查绿灯后收口\n@hoverstare 修复 tests/utils.rs 空切片溢出并补单测\n@hoverstare queue\n@hoverstare merge"
+                  "note" "连续发出的指令会进入 PR 串行队列；下一轮始于远程 HEAD 同步，不会覆盖人类直接推送的提交，可选配置 GPG 绿标签名。")
+      "cli" (js-object
+              "cmd" "# 零 API Key 诊断：查 Provider 状态、命中语言包与 PR 选区预算\nhoverstare providers\nhoverstare rules check src/pipeline.rs\nhoverstare review --repo owner/repo --pr 31 --preview --format json\n\n# 本地模拟审查与跨 Runner 会话包导出\nhoverstare review --repo owner/repo --pr 31 --dry-run --route agy@cc-ds\nhoverstare session export --scope pr-31 --out pr31-bundle.json"
+              "note" "启用 --format json 或 sarif 时日志严格走 stderr，stdout 保持纯净可管道传给 jq 或安全扫描平台。")))
+
+  (defun bind-scenarios ()
+    (let ((tabs (nodes "[data-scenario-tab]"))
+          (cmd-el (node "[data-scenario-cmd]"))
+          (note-el (node "[data-scenario-note]"))
+          (table (scenario-table)))
+      (when (and (present? cmd-el) (present? note-el))
+        (each tabs
+              (lambda (tab)
+                (watch tab "click"
+                       (lambda (event)
+                         (let* ((key (attr tab "data-scenario-tab"))
+                                (entry (field table key)))
+                           (when (present? entry)
+                             (each tabs
+                                   (lambda (c) (set-selected c (same? c tab))))
+                             (set-text cmd-el (field entry "cmd"))
+                             (set-text note-el (field entry "note")))))))))))
+
+  ;; ------------------------------------------------- progressive config tabs
+
+  (defun config-table ()
+    (js-object
+      "minimal" (js-object
+                  "file" ".github/workflows/hoverstare.yml"
+                  "code" "name: HoverStare\non:\n  pull_request:\n    types: [opened, reopened, synchronize]\n  issue_comment:\n    types: [created]\n\npermissions:\n  contents: read\n  pull-requests: write\n  statuses: write\n\njobs:\n  hoverstare:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - uses: liuchong/hoverstare@v0.1.1\n        env:\n          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n          OPENAI_API_KEY: ${{ secrets.HOVERSTARE_LLM_KEY }}\n          OPENAI_BASE_URL: ${{ vars.HOVERSTARE_LLM_BASE_URL }}\n          HOVERSTARE_MODEL: ${{ vars.HOVERSTARE_MODEL }}"
+                  "note" "两分钟最小接入：零 hoverstare.toml，默认开启 3 路投票、独立 Verifier 与 fail-open 保护（analysis 异常不阻断 CI）。")
+      "multi" (js-object
+                "file" ".github/hoverstare.toml"
+                "code" "language = \"zh-CN\"\nthinking = \"enabled\"\nreasoning_effort = \"medium\"\nset_temperature = false\n\n[providers.cc-ds]\npreset = \"commandcode\"\napi_key_env = \"HOVERSTARE_COMMANDCODE_API_KEY\"\n\n[providers.opencode-ds]\npreset = \"opencode-go\"\napi_key_env = \"HOVERSTARE_OPENCODE_GO_API_KEY\"\n\n[routing]\ndefault = \"builtin@cc-ds\"\nfallback = [\"opencode-ds\"]"
+                "note" "多 Provider 主备容灾：配置文件仅引用环境变量名，支持 @hoverstare use <name> 切换、use default 复位及首字节前自动 failover。")
+      "passes" (js-object
+                 "file" ".github/hoverstare.toml"
+                 "code" "[agents]\nallow_exec = true\nallow_fork_external_review = false\n\n[routing]\ndefault = \"builtin@cc-ds\"\ndevelop = \"codex@cc-ds\"\nexplain = \"builtin@opencode-ds\"\nreview_passes = [\n  \"builtin@cc-ds\",\n  \"claude@cc-ds\",\n  \"codex@cc-ds\",\n]"
+                 "note" "异构陪审团与阶段混用：三路投票交由不同引擎互审；Develop 走 Codex、Explain 走轻量通道；Fork PR 自动降级只读 builtin。")
+      "develop" (js-object
+                  "file" ".github/hoverstare.toml"
+                  "code" "commit_identity = \"coauthor\"\ncommit_author = \"Team Maintainer <maintainer@example.com>\"\n\n[permissions]\nauto_review = [\"anyone\"]\nreview = [\"collaborator\", \"member\", \"owner\"]\ndevelop = [\"write\"]\nmerge = [\"maintain\", \"admin\"]"
+                  "note" "Issue-to-PR 与 GPG 签名：配合 app_id / app_private_key、GH_PAT 与 HOVERSTARE_GPG_PRIVATE_KEY 产出绿标 Verified 提交。")))
+
+  (defun bind-configs ()
+    (let ((tabs (nodes "[data-config-tab]"))
+          (file-el (node "[data-config-file]"))
+          (code-el (node "[data-config-code]"))
+          (note-el (node "[data-config-note]"))
+          (table (config-table)))
+      (when (and (present? file-el) (present? code-el) (present? note-el))
+        (each tabs
+              (lambda (tab)
+                (watch tab "click"
+                       (lambda (event)
+                         (let* ((key (attr tab "data-config-tab"))
+                                (entry (field table key)))
+                           (when (present? entry)
+                             (each tabs
+                                   (lambda (c) (set-selected c (same? c tab))))
+                             (set-text file-el (field entry "file"))
+                             (set-text code-el (field entry "code"))
+                             (set-text note-el (field entry "note")))))))))))
+
+  ;; ------------------------------------------- 3-layer route & relay simulator
+
+  (defun engine-inbound-proto (engine)
+    (cond
+      ((= engine "claude") "anthropic")
+      ((= engine "codex") "openai-responses")
+      ((= engine "agy") "gemini")
+      ((= engine "opencode") "openai-chat")
+      ((= engine "pi") "openai-chat")
+      (t "native")))
+
+  (defun preset-info (preset)
+    (cond
+      ((= preset "opencode-go") (js-object "profile" "opencode-ds" "proto" "openai-chat" "model" "deepseek-v4.1-flash"))
+      ((= preset "anthropic") (js-object "profile" "claude-prod" "proto" "anthropic" "model" "claude-sonnet-4-6"))
+      ((= preset "openai") (js-object "profile" "openai-main" "proto" "openai-responses" "model" "gpt-5"))
+      ((= preset "gemini") (js-object "profile" "gemini-main" "proto" "gemini" "model" "gemini-2.5-pro"))
+      (t (js-object "profile" "cc-ds" "proto" "openai-chat" "model" "deepseek/deepseek-v4.1-flash"))))
+
+  (defun layer-label (layer)
+    (cond
+      ((= layer "cli") "第 1 层 · CLI 标志 (--route)")
+      ((= layer "comment") "第 2 层 · 评论单次覆盖 (--with)")
+      ((= layer "thread") "第 3 层 · PR 粘性标记 (@hoverstare use)")
+      ((= layer "env") "第 4 层 · 环境变量 (HOVERSTARE_ROUTE)")
+      (t "第 5 层 · TOML 默认 ([routing].default)")))
+
+  (defun bind-route-simulator ()
+    (let ((layer-btns (nodes "[data-route-layer]"))
+          (engine-btns (nodes "[data-route-engine]"))
+          (preset-btns (nodes "[data-route-preset]"))
+          (route-el (node "[data-sim-route]"))
+          (relay-el (node "[data-sim-relay]"))
+          (guard-el (node "[data-sim-guard]"))
+          (cmd-el (node "[data-sim-cmd]"))
+          (cur-layer "comment")
+          (cur-engine "agy")
+          (cur-preset "commandcode"))
+      (when (and (present? route-el) (present? relay-el) (present? guard-el) (present? cmd-el))
+        (let ((refresh
+                (lambda ()
+                  (let* ((p (preset-info cur-preset))
+                         (prof (field p "profile"))
+                         (up-proto (field p "proto"))
+                         (model (field p "model"))
+                         (target (str cur-engine "@" prof))
+                         (in-proto (engine-inbound-proto cur-engine))
+                         (relay-txt (if (= cur-engine "builtin")
+                                        (str "直连 NativeChatClient (" up-proto ", " model "), 首字节前支持 fallback")
+                                      (if (= in-proto up-proto)
+                                          (str "127.0.0.1:0 Loopback Relay -> 同协议透传 (" in-proto " -> " up-proto ", " model ")")
+                                        (str "127.0.0.1:0 Loopback Relay -> Stream IR 双向转译 (" in-proto " <-> " up-proto ", " model ")"))))
+                         (guard-txt (if (= cur-engine "builtin")
+                                        "进程内只读工具沙箱 + 工作区路径归一化 + DSML 出口净化"
+                                      "env_clear() 剥离真实密钥 + 隔离 HOME + 一次性 hs-relay-* Token + killpg 超时 + Fork PR 回退 builtin"))
+                         (cmd-txt (cond
+                                    ((= cur-layer "cli") (str "hoverstare review --repo owner/repo --pr 31 --dry-run --route " target))
+                                    ((= cur-layer "comment") (str "@hoverstare --with " target " review"))
+                                    ((= cur-layer "thread") (str "@hoverstare use " target))
+                                    ((= cur-layer "env") (str "HOVERSTARE_ROUTE=" target " hoverstare review --repo owner/repo --pr 31"))
+                                    (t (str "[routing]\ndefault = \"" target "\"")))))
+                    (set-text route-el (str target " · " (layer-label cur-layer)))
+                    (set-text relay-el relay-txt)
+                    (set-text guard-el guard-txt)
+                    (set-text cmd-el cmd-txt)))))
+          (each layer-btns
+                (lambda (btn)
+                  (watch btn "click"
+                         (lambda (event)
+                           (setq cur-layer (attr btn "data-route-layer"))
+                           (each layer-btns (lambda (c) (set-selected c (same? c btn))))
+                           (funcall refresh)))))
+          (each engine-btns
+                (lambda (btn)
+                  (watch btn "click"
+                         (lambda (event)
+                           (setq cur-engine (attr btn "data-route-engine"))
+                           (each engine-btns (lambda (c) (set-selected c (same? c btn))))
+                           (funcall refresh)))))
+          (each preset-btns
+                (lambda (btn)
+                  (watch btn "click"
+                         (lambda (event)
+                           (setq cur-preset (attr btn "data-route-preset"))
+                           (each preset-btns (lambda (c) (set-selected c (same? c btn))))
+                           (funcall refresh)))))
+          (funcall refresh)))))
+
+  ;; ----------------------------------------- guide.html interactive CLI builder
+
+  (defun bind-cmd-builder ()
+    (let ((root-box (node "[data-cmd-builder]")))
+      (when (present? root-box)
+        (let ((surf-in (node "[data-cb-surface]"))
+              (act-in (node "[data-cb-action]"))
+              (eng-in (node "[data-cb-engine]"))
+              (prov-in (node "[data-cb-provider]"))
+              (repo-in (node "[data-cb-repo]"))
+              (pr-in (node "[data-cb-pr]"))
+              (prev-in (node "[data-cb-preview]"))
+              (dry-in (node "[data-cb-dryrun]"))
+              (fmt-in (node "[data-cb-format]"))
+              (out-el (node "[data-cb-output]"))
+              (hint-el (node "[data-cb-hint]")))
+          (when (and (present? surf-in) (present? act-in) (present? eng-in)
+                     (present? prov-in) (present? out-el))
+            (let ((rebuild
+                    (lambda (event)
+                      (let* ((surf (field surf-in "value"))
+                             (act (field act-in "value"))
+                             (eng (field eng-in "value"))
+                             (prov (let ((v (trimmed (field prov-in "value"))))
+                                     (if (= v "") "cc-ds" v)))
+                             (repo (if (present? repo-in)
+                                       (let ((v (trimmed (field repo-in "value"))))
+                                         (if (= v "") "owner/repo" v))
+                                     "owner/repo"))
+                             (pr (if (present? pr-in)
+                                     (let ((v (trimmed (field pr-in "value"))))
+                                       (if (= v "") "31" v))
+                                   "31"))
+                             (is-prev (and (present? prev-in) (field prev-in "checked")))
+                             (is-dry (and (present? dry-in) (field dry-in "checked")))
+                             (fmt (if (present? fmt-in) (field fmt-in "value") "human"))
+                             (route (str eng "@" prov))
+                             (cmd ""))
+                        (if (= surf "comment")
+                            (progn
+                              (setq cmd (cond
+                                          ((= act "providers") "@hoverstare providers")
+                                          ((= act "use") (str "@hoverstare use " route))
+                                          ((= act "reset") "@hoverstare use default")
+                                          ((= act "explain") (str "@hoverstare --with " route " explain"))
+                                          ((= act "go") (str "@hoverstare --with " route " go"))
+                                          ((= act "develop") (str "@hoverstare --with " route " fix bug and add unit tests"))
+                                          ((= act "queue") "@hoverstare queue")
+                                          ((= act "merge") "@hoverstare merge")
+                                          (t (str "@hoverstare --with " route " review"))))
+                              (when (present? hint-el)
+                                (set-text hint-el "提示：评论中的 --with/--agent/--provider 必须写在命令词之前；代码块内提及不会误触发。")))
+                          (if (= surf "cli-review")
+                              (progn
+                                (setq cmd (str "hoverstare review --repo " repo " --pr " pr))
+                                (if is-prev
+                                    (setq cmd (str cmd " --preview"))
+                                  (progn
+                                    (when is-dry
+                                      (setq cmd (str cmd " --dry-run")))
+                                    (setq cmd (str cmd " --route " route))))
+                                (when (not (= fmt "human"))
+                                  (setq cmd (str cmd " --format " fmt)))
+                                (when (present? hint-el)
+                                  (set-text hint-el (if is-prev
+                                                        "提示：--preview 无需 LLM API Key，可直接校验文件选区与预算。"
+                                                      "提示：--format json/sarif 时 stdout 只输出纯净结构化结果，日志走 stderr。"))))
+                            (if (= surf "cli-develop")
+                                (progn
+                                  (setq cmd (str "hoverstare develop --task \"fix issue and add tests\" --route " route))
+                                  (when is-dry
+                                    (setq cmd (str cmd " --dry-run")))
+                                  (when (present? hint-el)
+                                    (set-text hint-el "提示：本地 develop 模式支持 --dry-run 试跑而不写入 Git 提交。")))
+                              (progn
+                                (setq cmd (str "hoverstare session export --scope pr-" pr " --out pr-" pr "-bundle.json"))
+                                (when (present? hint-el)
+                                  (set-text hint-el "提示：导出的会话归档会自动经过 redact_secrets 脱敏，可安全导入另一台 Runner 或 serve 服务。"))))))
+                        (set-text out-el cmd)))))
+              (each (js-array surf-in act-in eng-in prov-in repo-in pr-in prev-in dry-in fmt-in)
+                    (lambda (ctrl)
+                      (when (present? ctrl)
+                        (watch ctrl "input" rebuild)
+                        (watch ctrl "change" rebuild))))
+              (funcall rebuild nil)))))))
+
+  ;; ----------------------------------------- guide.html preset protocol filter
+
+  (defun bind-preset-filter ()
+    (let ((btns (nodes "[data-preset-filter]"))
+          (rows (nodes "[data-preset-row]")))
+      (when (and (> (js-length btns) 0) (> (js-length rows) 0))
+        (each btns
+              (lambda (btn)
+                (watch btn "click"
+                       (lambda (event)
+                         (let ((want (attr btn "data-preset-filter")))
+                           (each btns (lambda (c) (set-selected c (same? c btn))))
+                           (each rows
+                                 (lambda (row)
+                                   (let ((proto (attr row "data-preset-row")))
+                                     (set-attr row "data-hidden"
+                                               (if (or (= want "all") (= proto want)) "false" "true")))))))))))))
+
+  ;; -------------------------------------------------------- runtime bootstrap
+
+  (defun mark-runtime-ready ()
+    (let ((doc-el (field page "documentElement"))
+          (status-el (node "[data-eli-status]")))
+      (when (present? doc-el)
+        (set-attr doc-el "data-eli-ready" "true"))
+      (when (present? status-el)
+        (set-text status-el "Eliscript 0.1.5 已在浏览器实时编译运行"))))
+
+  (defun start ()
+    (bind-copy-buttons)
+    (bind-scenarios)
+    (bind-configs)
+    (bind-route-simulator)
+    (bind-cmd-builder)
+    (bind-preset-filter)
+    (mark-runtime-ready))
+
+  (if (= (field page "readyState") "loading")
+      (watch page "DOMContentLoaded" (lambda (event) (start)))
+    (start)))
