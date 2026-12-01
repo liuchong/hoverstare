@@ -239,6 +239,34 @@ HoverStare 还能**开发**——issue 和 PR 就是一个对话驱动的开发�
 - bot 开出的 PR 上，`pull_request` 检查可能出现 **1 workflow awaiting approval**。这是 GitHub 的 maintainer 审批闸门（见下方 FAQ），不是缺 LLM 密钥。
 - 大任务会被预算切片成多轮，bot 会自动续轮（每个 PR 最多 10 轮）。bot 不能执行构建/测试。Checks 红了时，把失败 job 的日志贴进 `@hoverstare` 评论——它不会自己去拉 Actions 日志。只开浏览器的用法、黄条和 dogfood 记录见 [`docs/web-ide.zh-CN.md`](../web-ide.zh-CN.md)。提交身份与 GPG 签名见 [提交身份与签名](../web-ide.zh-CN.md#提交身份与签名)。
 
+## 可拔插外部 Agent、多 Provider 路由与跨引擎会话连续性
+
+HoverStare 在 `.github/hoverstare.toml` 中支持多个命名 `[providers.*]` 预设（`openai`、`openai-chat`、`anthropic`、`gemini`、`deepseek`、`kimi`、`openrouter`、`commandcode`、`opencode-go`）、三层动态切换（命令行、`@hoverstare --with`、`@hoverstare use`、环境变量与阶段路由）、通过进程内 Loopback 协议中转模块（`127.0.0.1:0`）驱动的可选外部 CLI 引擎（`builtin`、`claude`、`codex`、`agy`），以及失败断点续接（`notebook.jsonl`、`handoff.json`、`wip-round-N.patch`）。一期仅开放第三方 `auth = "api_key"`，官方订阅渠道计划二期支持。
+
+### 命名 Provider 配置与动态切换
+
+```toml
+[providers.primary]
+preset = "commandcode"
+api_key_env = "HOVERSTARE_COMMANDCODE_API_KEY"
+
+[providers.backup]
+preset = "opencode-go"
+api_key_env = "HOVERSTARE_OPENCODE_GO_API_KEY"
+
+[routing]
+default = "builtin@primary"
+fallback = ["backup"]
+```
+
+- `@hoverstare providers` / `hoverstare providers`：只读查询各配置项协议、模型与密钥就绪状态（绝不输出密钥）。
+- `@hoverstare use <engine@profile>` / `use default`：切换本 PR/Issue 后续轮次的默认引擎或 Provider。
+- `@hoverstare --with <engine@profile> ...`：仅对当次指令生效的单次覆写。
+
+### 外部命令行 Agent 与会话导入导出
+
+外部 CLI 子进程全程执行 `env_clear()` 环境变量净化与隔离配置目录，只接收 Loopback 中转一次性令牌（真实 API Key 不进入子进程），配合 CI 两段软/硬超时进程组回收、`HEAD` 不可变守卫、失败补丁保全与 `hoverstare session export|import` 跨 Runner 恢复。
+
 ## 常见问题
 
 **review/评论报权限错误？**

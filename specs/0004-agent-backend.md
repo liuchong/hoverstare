@@ -2,10 +2,9 @@
 
 ## 目标
 
-定义 agentic 审查的抽象接口与 v1 的 Rig 实现：审查模型在一个多轮 tool-use
-循环里翻阅仓库做定点验证，最终产出结构化的 findings JSON。
+定义 agentic 审查的抽象接口、自建原生四协议引擎（`BuiltinBackend` / `NativeChatClient`）以及可拔插外部 CLI 驱动接口（spec 21 / spec 22）：审查模型在一个受控工具循环或受隔离外部驱动里翻阅仓库做定点验证，最终产出结构化的 findings JSON。
 
-## AgentBackend 抽象（框架切换点）
+## AgentBackend 抽象（引擎切换点）
 
 ```rust
 #[async_trait]
@@ -16,10 +15,16 @@ pub trait AgentBackend: Send + Sync {
 pub struct ReviewRequest {
     pub system_prompt: String,   // 角色 + JSON 契约 + 安全约束 + pass 侧重（spec 05）
     pub user_prompt: String,     // diff + 文件清单 + 配置 instructions + 增量上下文（spec 07）
-    pub tools: ToolRegistry,     // 只读工具集（见下）
+    pub tools: ToolRegistry,     // 只读工具集或开发读写工具集
     pub budget: Budget,
-    pub model: ModelRef,         // 主审模型或 reformat 模型
-    pub temperature: Option<f32>,
+    pub model: String,           // 主审模型或 reformat 模型
+    pub temperature: Option<f64>,
+    pub task_kind: TaskKind,
+    pub workspace: Option<PathBuf>,
+    pub base_ref: Option<String>,
+    pub output_schema: Option<serde_json::Value>,
+    pub session_context: Option<SessionRunContext>,
+    pub ci_budget: Option<CiTimeBudget>,
 }
 
 pub struct Budget {
@@ -30,18 +35,19 @@ pub struct Budget {
 pub struct ReviewRun {
     pub raw_output: String,              // 模型最终文本（应为 JSON，但不保证）
     pub tool_trace: Vec<ToolCallRecord>, // 工具调用轨迹：名称、参数摘要、耗时、结果大小
-    pub usage: Usage,                    // input/output tokens（日志与成本统计）
+    pub usage: Usage,                    // input/output/cached tokens（日志与成本统计）
+    pub budget_exhausted: bool,
+    pub active_engine: String,
+    pub active_provider: String,
+    pub vendor_session_id: Option<String>,
+    pub vendor_session_dir: Option<PathBuf>,
 }
-
-pub struct ToolCallRecord { pub name: String, pub args_summary: String,
-                            pub duration: Duration, pub result_bytes: usize }
 ```
 
 约束：
 
-- `RigBackend` 是唯一允许 `use rig::*` 的文件；trait 及请求/响应类型不含任何 rig 类型；
-- `NativeBackend`（自研循环）为后续演进方向，v1 不写，但 trait 设计必须让它可实现
-  （即：不假设 rig 特有的能力，如自动多轮执行以外的黑魔法）。
+- 默认 `BuiltinBackend` 通过自建 `AgentLoop` + `NativeChatClient`（`src/protocol/`，原生支持 `openai-chat`、`openai-responses`、`anthropic`、`gemini` 四协议与 `fallback` 故障转移，见 spec 21）运行，不依赖任何第三方 agent 框架或外部 CLI；
+- 可选通过 `AgentFactory`（spec 22）切换为 `CliBackend<Driver>`（`claude` / `codex` / `agy`），并通过进程内 `LoopbackRelay`（spec 21）统一协议转译与密钥隔离。
 
 ## 仓库指令文件（Repo instructions）
 
@@ -101,37 +107,22 @@ pub struct ToolCallRecord { pub name: String, pub args_summary: String,
 `edit_file`/`write_file`。工具实现层共享路径沙箱，写工具额外在编辑前
 校验 `old_string` 唯一性（spec 11）。
 
-## RigBackend（v1 实现）
+## BuiltinBackend / NativeChatClient（默认内建实现，替换 RigBackend）
 
-- 依赖 `rig-core`，`Cargo.lock` 锁版本；provider 按 `config.llm` 选 Anthropic 或
-  OpenAI-compatible。接 Kimi Code 等自定义端点时用
-  `openai::CompletionsClient::builder().api_key().base_url()`（注意是 **Completions**
-  API client，不是默认的 Responses API client）——已经 spike 实测验证
-  （见 `spikes/rig-kimi-probe`，6/6 通过：base_url 接入、tool_use 多轮循环、
-  3 路并发无限流、max_tokens 非必填）；
-- **多轮循环由 hoverstare 自己持有**（spec 13）：`RigChatClient` 只做一次 provider 调用
+- 移除 `rig-core` 依赖，通过自研 `NativeChatClient`（基于 `src/protocol/`）直接支持 `openai-chat`、`openai-responses`、`anthropic`、`gemini` 四种上游协议与 `fallback` 故障转移链（spec 21）；
+- **多轮循环由 hoverstare 自己持有**（spec 13）：`NativeChatClient` 只做一次 provider 调用
   （system + 对话项 + 工具清单进，文本 + tool calls + usage 出），
-  `agent_loop::AgentLoop` 负责循环、预算、轨迹与压缩。这样对话历史在 hoverstare 手里，
-  摘要才有落点；rig 不出现在 `ChatCall`/`ChatReply` 这些契约类型里；
+  `agent_loop::AgentLoop` 负责循环、预算、轨迹与压缩，并支持 CI 软截止收尾；
 - 工具元数据（名称/描述/JSON schema）与按名分发在 `agent/tools.rs`，
-  provider 层只把它转成自己的形状；工具解析失败仍以普通文本返回，不中断循环；
-- **思考模式（spec 01 `thinking` / `reasoning_effort`）**：只在 OpenAI 兼容路径上生效，
-  通过 rig 的 `CompletionRequest.additional_params` 合进请求体
+  协议编解码层只把它转成自己的形状；工具解析失败仍以普通文本返回，不中断循环；
+- **思考模式（spec 01 `thinking` / `reasoning_effort`）**：在 OpenAI Chat 兼容路径上按
+  `ReasoningOptions::openai_params()` 合进请求体
   （`{"thinking":{"type":"enabled"},"reasoning_effort":"medium"}`）；两个字段都未配置时
-  一个都不发（老端点不认这两个字段会 400）。Anthropic 原生路径语义不同（`thinking` 需要
-  `budget_tokens`），本版不发送。
-- **DeepSeek 思考模式 + tools 的历史回传**：带 tools 的请求按 DeepSeek 文档要在后续轮次
-  回传历史 assistant 的 `reasoning_content`（否则多轮上下文不连贯，实测缺它也不会 400）。
-  本版循环**不回灌推理内容**：`ConversationItem::Assistant` 只带文本与 tool calls，
-  与 spec 的“推理不回灌”一致；丢掉的是部分思维链连贯性，换来的是上下文不被思维链白吃
-  和更小的注入面。provider 返回的 `content` 仍是唯一进入 findings 提取的正文。
-- 预算执行：max_tool_calls 在工具分发层计数；预算花完后**不再向模型提供工具**
-  （最后几次调用必须给答案），超预算的工具调用返回
-  `"budget exhausted, please conclude with current findings"`，引导模型收尾；
-  总超时用 `tokio::time::timeout` 包住整个 run（含压缩与恢复）；
-- **上下文压缩与溢出恢复见 spec 13**；摘要请求与恢复请求各用**全新预算**，
-  不共享主 run 的计数器（避免恢复把重试的预算吃掉）；
-- 多 pass 并发：每个 pass 一个独立 agent 实例，互不共享状态。
+  一个都不发（老端点不认这两个字段会 400）；
+- **DeepSeek 思考模式 + tools 的历史回传**：本版循环**不回灌推理内容**，`ConversationItem::Assistant` 只带文本与 tool calls，provider 返回的文本仍是唯一进入 findings 提取的正文；
+- 预算执行：max_tool_calls 在工具分发层计数；预算花完后**不再向模型提供工具**，超预算返回耗尽提示并由 `ReviewRun.budget_exhausted` 显式上报；
+- **上下文压缩与溢出恢复见 spec 13**；摘要请求与恢复请求各用**全新预算**；
+- 多 pass 并发：每个 pass 一个独立 agent 实例，互不共享状态（支持 `review_passes` 异构混用）。
 
 ## Prompt 契约
 

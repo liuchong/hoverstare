@@ -88,6 +88,28 @@ runs:
       run: |
         set -euo pipefail
         bin="${{ runner.temp }}/hoverstare-bin/hoverstare"
+
+        strip_route_flags() {
+          local raw="$1"
+          local -a toks=()
+          read -r -a toks <<< "$raw" || true
+          local i=0
+          local n=${#toks[@]}
+          while [ "$i" -lt "$n" ]; do
+            case "${toks[$i]}" in
+              --with|--agent|--provider)
+                i=$((i + 2)) ;;
+              --with=*|--agent=*|--provider=*)
+                i=$((i + 1)) ;;
+              *)
+                break ;;
+            esac
+          done
+          if [ "$i" -lt "$n" ]; then
+            printf '%s' "${toks[$i]}"
+          fi
+        }
+
         cmd="review"
         case "${{ github.event_name }}" in
           issues)
@@ -98,9 +120,9 @@ runs:
             else
               after=$(jq -r '.comment.body // ""' "$GITHUB_EVENT_PATH" \
                 | { grep -oE '@hoverstare.*' || true; } | head -1)
-              after="$(echo "${after#@hoverstare}" | xargs || true)"
-              word="$(echo "$after" | awk '{print tolower($1)}')"
-              if [ -z "$after" ] || [ "$word" = "review" ] || [ "$word" = "explain" ] || [ "$word" = "help" ]; then
+              after="${after#@hoverstare}"
+              word=$(strip_route_flags "$after" | tr '[:upper:]' '[:lower:]')
+              if [ -z "$word" ] || [ "$word" = "review" ] || [ "$word" = "explain" ] || [ "$word" = "help" ] || [ "$word" = "/help" ] || [ "$word" = "providers" ] || [ "$word" = "use" ]; then
                 cmd="mention"
               else
                 cmd="develop"
@@ -109,9 +131,9 @@ runs:
           pull_request_review_comment|pull_request_review)
             after=$(jq -r '.comment.body // .review.body // ""' "$GITHUB_EVENT_PATH" \
               | { grep -oE '@hoverstare.*' || true; } | head -1)
-            after="$(echo "${after#@hoverstare}" | xargs || true)"
-            word="$(echo "$after" | awk '{print tolower($1)}')"
-            if [ -z "$after" ] || [ "$word" = "review" ] || [ "$word" = "explain" ] || [ "$word" = "help" ]; then
+            after="${after#@hoverstare}"
+            word=$(strip_route_flags "$after" | tr '[:upper:]' '[:lower:]')
+            if [ -z "$word" ] || [ "$word" = "review" ] || [ "$word" = "explain" ] || [ "$word" = "help" ] || [ "$word" = "/help" ] || [ "$word" = "providers" ] || [ "$word" = "use" ]; then
               cmd="mention"
             else
               cmd="develop"

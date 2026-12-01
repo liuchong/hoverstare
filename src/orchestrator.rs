@@ -4,20 +4,26 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use crate::agent::UsageTotal;
-use crate::agent::rig_backend::RigBackend;
+use crate::agent::factory::{AgentFactory, BuiltBackend};
 use crate::agent::tools::ToolShared;
+use crate::agent::{SessionRunContext, ToolCallRecord, UsageTotal};
 use crate::cli::ReviewArgs;
 use crate::config::{Actor, Config, PermissionKey, Severity};
 use crate::diff::ParsedDiff;
 use crate::event;
-use crate::findings::AnalysisResult;
+use crate::findings::{self, AnalysisResult};
 use crate::github::{GitHubClient, NewStatus, Repo, StatusState};
 use crate::i18n::T;
 use crate::instructions::RepoInstructions;
 use crate::output;
+use crate::pipeline::{PipelinePass, PipelineRunOptions};
 use crate::prompt::ReviewMode;
 use crate::report::{self, ReviewContext};
+use crate::routing::{RouteInputs, RouteMarker, RouteStage};
+use crate::session::{
+    CiTimeBudget, FailureKind, FailureRecord, NotebookEvent, NotebookEventKind, SessionHub,
+    WorkerIdentity,
+};
 use crate::state::{self, OpenFinding};
 use crate::units;
 
@@ -437,6 +443,15 @@ pub async fn run_review(
     args: &ReviewArgs,
     force_full: bool,
 ) -> anyhow::Result<Outcome> {
+    run_review_with_route(cfg, args, force_full, &RouteInputs::default()).await
+}
+
+pub async fn run_review_with_route(
+    cfg: &Config,
+    args: &ReviewArgs,
+    force_full: bool,
+    route_inputs: &RouteInputs<'_>,
+) -> anyhow::Result<Outcome> {
     let inputs = match prepare_inputs(cfg, args, force_full).await? {
         Prep::Done(outcome) => return Ok(outcome),
         Prep::Ready(inputs) => *inputs,
@@ -529,10 +544,40 @@ pub async fn run_review(
     let t = T::new(cfg.language);
     gha_group_end();
     gha_group("analysis (multi-pass review / voting / verification)");
+    let is_fork = pr
+        .head
+        .repo
+        .as_ref()
+        .is_none_or(|h| !h.full_name.eq_ignore_ascii_case(&repo.full_name()));
+    let scope = format!("pr-{}", pr_ref.number);
+    let session = match SessionHub::open(cfg.runtime.session_dir.as_deref(), &scope) {
+        Ok(hub) => Some(hub),
+        Err(e) => {
+            tracing::warn!("unable to open session hub for {scope}: {e}");
+            None
+        }
+    };
+    let session_label = format!("{}#{}", repo.full_name(), pr_ref.number);
+
+    let discovered_marker = if route_inputs.thread_marker.is_none() {
+        gh.list_issue_comments(&repo, pr_ref.number)
+            .await
+            .ok()
+            .and_then(|comments| {
+                RouteMarker::latest_from_bodies(comments.iter().filter_map(|c| c.body.as_deref()))
+            })
+    } else {
+        None
+    };
+    let mut effective_route = route_inputs.clone();
+    if effective_route.thread_marker.is_none() {
+        effective_route.thread_marker = discovered_marker.as_ref();
+    }
+
     let shared = ToolShared::new(cfg.workspace.clone(), &pr.base.ref_name, cfg.max_tool_calls);
     coverage.start_all();
     let started = std::time::Instant::now();
-    let (analysis, usage) = match analyze(
+    let (analysis, usage, extra_trace, active_engine, active_provider) = match analyze_for_review(
         cfg,
         &analysis_parsed,
         &analysis_text,
@@ -540,10 +585,15 @@ pub async fn run_review(
         &shared,
         &mode,
         &instructions,
+        is_fork,
+        session.as_ref(),
+        &session_label,
+        Some(&pr.base.ref_name),
+        &effective_route,
     )
     .await
     {
-        Ok((a, run_usage)) => {
+        Ok(res) => {
             coverage.cover_all();
             tracing::info!(
                 "coverage: {}/{} unit(s) covered (terminal={})",
@@ -551,7 +601,7 @@ pub async fn run_review(
                 coverage.denominator().len(),
                 coverage.terminal().as_str()
             );
-            (a, run_usage)
+            res
         }
         Err(e) => {
             coverage.fail_all(format!("{e:#}"));
@@ -581,7 +631,8 @@ pub async fn run_review(
         "{}",
         t.log_findings(analysis.findings.len(), analysis.resolved_finding_ids.len())
     );
-    let trace = shared.trace();
+    let mut trace = shared.trace();
+    trace.extend(extra_trace);
     if !trace.is_empty() {
         let names: Vec<&str> = trace.iter().map(|t| t.name.as_str()).collect();
         tracing::info!("{}", t.log_tool_calls(trace.len(), &names.join(", ")));
@@ -693,6 +744,8 @@ pub async fn run_review(
             usage,
             duration_ms: started.elapsed().as_millis(),
             terminal: coverage.terminal(),
+            engine: Some(active_engine),
+            provider: Some(active_provider),
         };
         let report = output::RunReport {
             meta: &meta,
@@ -872,6 +925,45 @@ pub async fn analyze(
     mode: &ReviewMode<'_>,
     instructions: &RepoInstructions,
 ) -> anyhow::Result<(AnalysisResult, UsageTotal)> {
+    let (analysis, usage, _, _, _) = analyze_for_review(
+        cfg,
+        parsed,
+        diff_text,
+        truncated_files,
+        shared,
+        mode,
+        instructions,
+        false,
+        None,
+        "local",
+        None,
+        &RouteInputs::default(),
+    )
+    .await?;
+    Ok((analysis, usage))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn analyze_for_review(
+    cfg: &Config,
+    parsed: &ParsedDiff,
+    diff_text: &str,
+    truncated_files: &[String],
+    shared: &Arc<ToolShared>,
+    mode: &ReviewMode<'_>,
+    instructions: &RepoInstructions,
+    is_fork: bool,
+    session: Option<&SessionHub>,
+    session_label: &str,
+    base_ref: Option<&str>,
+    route_inputs: &RouteInputs<'_>,
+) -> anyhow::Result<(
+    AnalysisResult,
+    UsageTotal,
+    Vec<ToolCallRecord>,
+    String,
+    String,
+)> {
     if !instructions.is_empty() {
         tracing::info!(
             "loaded {} repo instruction file(s): {}",
@@ -884,9 +976,113 @@ pub async fn analyze(
                 .join(", ")
         );
     }
-    let backend = RigBackend::from_config(cfg)?;
-    let outcome = crate::pipeline::run(
-        &backend,
+
+    let built_passes: Vec<BuiltBackend> =
+        AgentFactory::build_review_passes(cfg, route_inputs, cfg.passes, None, 0, is_fork)?;
+    let reformat_built =
+        AgentFactory::build_for_stage(cfg, RouteStage::Reformat, route_inputs, None, 0, is_fork)
+            .ok();
+
+    let primary = &built_passes[0];
+    let primary_engine = primary.route.engine;
+    let primary_provider = primary.route.primary.profile.name.clone();
+    let ci_budget = CiTimeBudget::new(
+        std::time::Duration::from_secs(cfg.timeout_secs.max(1)),
+        cfg.runtime.mode,
+    );
+
+    let mut session_round = 1u32;
+    let session_context = if let Some(hub) = session {
+        if let Some(reason) = built_passes
+            .iter()
+            .find_map(|p| p.fork_fallback_reason.as_ref())
+        {
+            let _ = hub.record_event(NotebookEvent::new(
+                0,
+                NotebookEventKind::ForkGateFallback,
+                primary_engine.as_str(),
+                &primary_provider,
+                "",
+                reason,
+                serde_json::json!({ "is_fork": is_fork }),
+            ));
+        }
+
+        let handoff = hub.load_handoff().unwrap_or_default();
+        let next_round = handoff.next_round();
+        let identity = WorkerIdentity::new(
+            primary_engine,
+            &primary.route.effective_model,
+            primary
+                .route
+                .primary
+                .profile
+                .reasoning
+                .effort
+                .map(|e| e.as_str())
+                .unwrap_or("default"),
+            primary.route.effective_context_tokens,
+            session_label,
+            format!("{}-r{next_round}", primary_engine.as_str()),
+            hub.notebook_path().display().to_string(),
+            &primary_provider,
+            primary.route.primary.profile.protocol,
+            hub.vendor_dir(primary_engine).display().to_string(),
+            cfg.workspace.display().to_string(),
+        );
+        if let Ok(r) = hub.register_run_start(primary_engine, &identity, "review") {
+            session_round = r;
+        }
+        let packet = hub
+            .build_context_packet(
+                primary_engine,
+                &identity,
+                primary.route.effective_context_tokens,
+            )
+            .unwrap_or_default();
+        Some(SessionRunContext {
+            scope: hub.scope().to_string(),
+            session_dir: hub.dir().to_path_buf(),
+            vendor_session_dir: hub.vendor_dir(primary_engine),
+            context_packet_path: hub.context_packet_path(),
+            context_packet: packet,
+            identity,
+            round: session_round,
+            previous_failure: handoff.last_failure,
+        })
+    } else {
+        None
+    };
+
+    let passes: Vec<PipelinePass<'_>> = built_passes
+        .iter()
+        .map(|b| PipelinePass {
+            backend: b.backend.as_ref(),
+            model: b.route.effective_model.clone(),
+            reformat_model: b.route.effective_reformat_model.clone(),
+            engine: b.route.engine.as_str().to_string(),
+            provider: b.route.primary.profile.name.clone(),
+        })
+        .collect();
+    let reformat_pass = reformat_built.as_ref().map(|b| PipelinePass {
+        backend: b.backend.as_ref(),
+        model: b.route.effective_model.clone(),
+        reformat_model: b.route.effective_reformat_model.clone(),
+        engine: b.route.engine.as_str().to_string(),
+        provider: b.route.primary.profile.name.clone(),
+    });
+
+    let opts = PipelineRunOptions {
+        workspace: Some(cfg.workspace.clone()),
+        base_ref: base_ref.map(str::to_string),
+        output_schema: Some(findings::analysis_schema()),
+        session_context,
+        ci_budget: Some(ci_budget),
+    };
+
+    let outcome = match crate::pipeline::run_with_passes(
+        &passes,
+        reformat_pass.as_ref(),
         cfg,
         parsed,
         diff_text,
@@ -894,8 +1090,61 @@ pub async fn analyze(
         shared,
         mode,
         instructions,
+        &opts,
     )
-    .await?;
+    .await
+    {
+        Ok(o) => o,
+        Err(e) => {
+            if let Some(hub) = session {
+                let err_str = format!("{e:#}");
+                let _ = hub.record_round_failure(&FailureRecord {
+                    round: session_round,
+                    kind: FailureKind::Internal,
+                    engine: primary_engine,
+                    provider: primary_provider,
+                    summary: err_str.clone(),
+                    raw_error: err_str,
+                    changed_files: Vec::new(),
+                    wip_patch_path: None,
+                    avoid_repeating: vec![
+                        "Inspect artifacts/last-error.txt before retrying the same pass configuration.".to_string(),
+                    ],
+                    suggested_restart: "@hoverstare review".to_string(),
+                });
+            }
+            return Err(e);
+        }
+    };
+
+    if let Some(hub) = session {
+        for fb in &outcome.failover_events {
+            let _ = hub.record_event(NotebookEvent::new(
+                session_round,
+                NotebookEventKind::FailoverSwitched,
+                &outcome.active_engine,
+                &fb.to_provider,
+                "",
+                format!(
+                    "failover from {} to {}: {}",
+                    fb.from_provider, fb.to_provider, fb.reason
+                ),
+                serde_json::json!({ "from": fb.from_provider, "to": fb.to_provider }),
+            ));
+        }
+        let _ = hub.record_round_success(
+            session_round,
+            primary_engine,
+            &outcome.active_provider,
+            "",
+            &format!(
+                "review produced {} finding(s) across {} pass(es)",
+                outcome.analysis.findings.len(),
+                outcome.stats.passes_run
+            ),
+        );
+    }
+
     let st = &outcome.stats;
     if st.passes_run > 1 || st.clusters > 0 {
         tracing::info!(
@@ -909,7 +1158,13 @@ pub async fn analyze(
             st.pass_findings
         );
     }
-    Ok((outcome.analysis, outcome.stats.usage))
+    Ok((
+        outcome.analysis,
+        outcome.stats.usage,
+        outcome.tool_trace,
+        outcome.active_engine,
+        outcome.active_provider,
+    ))
 }
 
 #[cfg(test)]

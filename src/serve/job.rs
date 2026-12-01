@@ -39,6 +39,14 @@ async fn run_review_inner(state: &AppState, ev: &ReviewEvent) -> anyhow::Result<
     let mut cfg: Config = state.cfg.clone();
     cfg.github_token = Some(token);
     cfg.workspace = dir.path().to_path_buf();
+    let repo_dir = ev.repo.replace('/', "_");
+    cfg.runtime.session_dir = Some(
+        cfg.runtime
+            .session_dir
+            .clone()
+            .unwrap_or_else(crate::session::SessionHub::default_root)
+            .join(repo_dir),
+    );
 
     let args = ReviewArgs {
         pr: Some(ev.pr_number),
@@ -60,6 +68,14 @@ pub async fn run_mention_job(state: Arc<AppState>, ev: MentionHookEvent) {
         let token = state.auth.installation_token(ev.installation_id).await?;
         let mut cfg: Config = state.cfg.clone();
         cfg.github_token = Some(token);
+        let repo_dir = ev.mention.repo.replace('/', "_");
+        cfg.runtime.session_dir = Some(
+            cfg.runtime
+                .session_dir
+                .clone()
+                .unwrap_or_else(crate::session::SessionHub::default_root)
+                .join(repo_dir),
+        );
         crate::mention::run_mention_event(&cfg, &ev.mention).await
     }
     .await;

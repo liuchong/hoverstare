@@ -58,7 +58,7 @@ struct RawAnalysis {
 /// output is rejected (e.g. findings written as an object, or a completely
 /// unrelated structure — those would silently normalize into "0 findings" and
 /// must be intercepted at the schema layer to trigger reformat/retry).
-fn analysis_schema() -> serde_json::Value {
+pub fn analysis_schema() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "required": ["findings", "summary"],

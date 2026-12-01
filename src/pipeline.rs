@@ -7,15 +7,21 @@
 //!   clustering -> >=2 votes accepted -> single-vote verifier
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::agent::tools::ToolShared;
-use crate::agent::{AgentBackend, Budget, ReviewRequest, ToolRegistry, Usage, UsageTotal};
+use crate::agent::{
+    AgentBackend, Budget, ReviewRequest, ReviewRun, SessionRunContext, TaskKind, ToolCallRecord,
+    ToolRegistry, Usage, UsageTotal,
+};
 use crate::config::Config;
 use crate::diff::ParsedDiff;
 use crate::findings::{self, AnalysisResult, Finding};
 use crate::instructions::RepoInstructions;
 use crate::prompt::{self, ReviewMode};
+use crate::relay::FailoverEvent;
+use crate::session::CiTimeBudget;
 
 /// Full-analysis retry count (spec 04 output fault-tolerance pipeline, level 5)
 const MAX_ANALYSIS_ATTEMPTS: u32 = 3;
@@ -54,9 +60,30 @@ const LENSES: &[Lens] = &[
     },
 ];
 
+pub struct PipelinePass<'a> {
+    pub backend: &'a dyn AgentBackend,
+    pub model: String,
+    pub reformat_model: String,
+    pub engine: String,
+    pub provider: String,
+}
+
+#[derive(Clone, Default)]
+pub struct PipelineRunOptions {
+    pub workspace: Option<PathBuf>,
+    pub base_ref: Option<String>,
+    pub output_schema: Option<serde_json::Value>,
+    pub session_context: Option<SessionRunContext>,
+    pub ci_budget: Option<CiTimeBudget>,
+}
+
 pub struct PipelineOutcome {
     pub analysis: AnalysisResult,
     pub stats: PipelineStats,
+    pub tool_trace: Vec<ToolCallRecord>,
+    pub active_engine: String,
+    pub active_provider: String,
+    pub failover_events: Vec<FailoverEvent>,
 }
 
 #[derive(Debug, Default)]
@@ -83,9 +110,55 @@ pub async fn run(
     mode: &ReviewMode<'_>,
     instructions: &RepoInstructions,
 ) -> anyhow::Result<PipelineOutcome> {
+    let single = PipelinePass {
+        backend,
+        model: cfg.model.clone(),
+        reformat_model: cfg.reformat_model.clone(),
+        engine: "builtin".to_string(),
+        provider: cfg.routing.default.clone(),
+    };
+    let passes = vec![single];
+    run_with_passes(
+        &passes,
+        None,
+        cfg,
+        parsed,
+        diff_text,
+        truncated_files,
+        shared,
+        mode,
+        instructions,
+        &PipelineRunOptions::default(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_with_passes(
+    pass_backends: &[PipelinePass<'_>],
+    reformat_pass: Option<&PipelinePass<'_>>,
+    cfg: &Config,
+    parsed: &ParsedDiff,
+    diff_text: &str,
+    truncated_files: &[String],
+    shared: &Arc<ToolShared>,
+    mode: &ReviewMode<'_>,
+    instructions: &RepoInstructions,
+    opts: &PipelineRunOptions,
+) -> anyhow::Result<PipelineOutcome> {
+    if pass_backends.is_empty() {
+        return Err(anyhow::anyhow!(
+            "pipeline requires at least one pass backend"
+        ));
+    }
+    let primary_pass = &pass_backends[0];
+    let reformat_target = reformat_pass.unwrap_or(primary_pass);
+
     let small_diff = parsed.added_line_count() < SMALL_DIFF_ADDED_LINES;
     let passes = if small_diff {
         1usize
+    } else if pass_backends.len() > 1 {
+        pass_backends.len().min(LENSES.len())
     } else {
         (cfg.passes as usize).clamp(1, LENSES.len())
     };
@@ -99,8 +172,13 @@ pub async fn run(
     // Straight-through path (spec 05: passes=1 and no verify is equivalent to
     // having no pipeline)
     if passes == 1 && !verify {
-        let (analysis, usage) = analyze_with_backend(
-            backend,
+        let mut tool_trace = Vec::new();
+        let mut failover_events = Vec::new();
+        let mut active_engine = primary_pass.engine.clone();
+        let mut active_provider = primary_pass.provider.clone();
+        let (analysis, usage) = analyze_with_pass(
+            primary_pass,
+            reformat_target,
             cfg,
             parsed,
             diff_text,
@@ -109,6 +187,11 @@ pub async fn run(
             mode,
             instructions,
             rules_block,
+            opts,
+            &mut tool_trace,
+            &mut active_engine,
+            &mut active_provider,
+            &mut failover_events,
         )
         .await?;
         return Ok(PipelineOutcome {
@@ -118,6 +201,10 @@ pub async fn run(
                 usage,
                 ..Default::default()
             },
+            tool_trace,
+            active_engine,
+            active_provider,
+            failover_events,
         });
     }
 
@@ -127,8 +214,9 @@ pub async fn run(
         .collect();
     let futs: Vec<_> = (0..passes)
         .map(|i| {
+            let pass_cfg = &pass_backends[i % pass_backends.len()];
             single_shot(
-                backend,
+                pass_cfg,
                 cfg,
                 parsed,
                 diff_text,
@@ -139,6 +227,7 @@ pub async fn run(
                 rules_block,
                 &extras[i],
                 cfg.temp(LENSES[i].temp),
+                opts,
             )
         })
         .collect();
@@ -148,13 +237,27 @@ pub async fn run(
     let mut summaries: Vec<(usize, String)> = Vec::new();
     let mut resolved_union: BTreeSet<String> = BTreeSet::new();
     let mut failures = 0usize;
+    let mut tool_trace = Vec::new();
+    let mut failover_events = Vec::new();
+    let mut active_engines: Vec<String> = Vec::new();
+    let mut active_providers: Vec<String> = Vec::new();
     // Token accounting for the whole run (spec 16 §2), including failed passes:
     // a pass that burned tokens and failed was still paid for.
     let mut usage = UsageTotal::default();
     for (i, r) in results.into_iter().enumerate() {
         match r {
-            Ok((a, pass_usage)) => {
-                usage.add(&pass_usage);
+            Ok((a, run)) => {
+                usage.add(&run.usage);
+                tool_trace.extend(run.tool_trace);
+                failover_events.extend(run.failover_events);
+                if !run.active_engine.is_empty() && !active_engines.contains(&run.active_engine) {
+                    active_engines.push(run.active_engine);
+                }
+                if !run.active_provider.is_empty()
+                    && !active_providers.contains(&run.active_provider)
+                {
+                    active_providers.push(run.active_provider);
+                }
                 resolved_union.extend(a.resolved_finding_ids);
                 summaries.push((a.findings.len(), a.summary));
                 per_pass.push(a.findings);
@@ -196,11 +299,12 @@ pub async fn run(
             dropped += 1;
             continue;
         }
-        let (accepted_by_verifier, verify_usage) =
-            verify_finding(backend, cfg, shared, diff_text, &f).await;
+        let (accepted_by_verifier, verify_usage, verify_trace) =
+            verify_finding(primary_pass, cfg, shared, diff_text, &f, opts).await;
         if let Some(u) = verify_usage {
             usage.add(&u);
         }
+        tool_trace.extend(verify_trace);
         if accepted_by_verifier {
             accepted.push(f);
             verified_in += 1;
@@ -215,6 +319,17 @@ pub async fn run(
         .max_by_key(|(n, _)| *n)
         .map(|(_, s)| s)
         .unwrap_or_default();
+
+    let active_engine = if active_engines.is_empty() {
+        primary_pass.engine.clone()
+    } else {
+        active_engines.join("+")
+    };
+    let active_provider = if active_providers.is_empty() {
+        primary_pass.provider.clone()
+    } else {
+        active_providers.join("+")
+    };
 
     Ok(PipelineOutcome {
         analysis: AnalysisResult {
@@ -231,6 +346,10 @@ pub async fn run(
             dropped,
             usage,
         },
+        tool_trace,
+        active_engine,
+        active_provider,
+        failover_events,
     })
 }
 
@@ -386,12 +505,13 @@ Your final reply MUST be exactly one JSON object: {"verdict": "confirmed|rejecte
 No prose, no markdown fences. Begin with `{` and end with `}`."#;
 
 async fn verify_finding(
-    backend: &dyn AgentBackend,
+    pass: &PipelinePass<'_>,
     cfg: &Config,
     shared: &Arc<ToolShared>,
     diff_text: &str,
     f: &Finding,
-) -> (bool, Option<Usage>) {
+    opts: &PipelineRunOptions,
+) -> (bool, Option<Usage>, Vec<ToolCallRecord>) {
     let section = crate::diff::section_for_file(diff_text, &f.file).unwrap_or("");
     let finding_json = serde_json::json!({
         "file": f.file,
@@ -416,14 +536,20 @@ async fn verify_finding(
             max_tool_calls: (cfg.max_tool_calls / VERIFIER_TOOL_BUDGET_DIVISOR).max(1),
             timeout: REFORMAT_TIMEOUT,
         },
-        model: cfg.model.clone(),
+        model: pass.model.clone(),
         temperature: cfg.temp(0.0),
+        task_kind: TaskKind::Review,
+        workspace: opts.workspace.clone(),
+        base_ref: opts.base_ref.clone(),
+        output_schema: None,
+        session_context: None,
+        ci_budget: opts.ci_budget.clone(),
     };
-    let run = match backend.review(req).await {
+    let run = match pass.backend.review(req).await {
         Ok(r) => r,
         Err(e) => {
             tracing::warn!("verifier call failed (treating as rejected): {e}");
-            return (false, None);
+            return (false, None, Vec::new());
         }
     };
     let accepted = match findings::extract_json_value(run.raw_output.trim()) {
@@ -437,7 +563,7 @@ async fn verify_finding(
             verdict == "confirmed" && confidence >= 0.6
         }
     };
-    (accepted, Some(run.usage))
+    (accepted, Some(run.usage), run.tool_trace)
 }
 
 // ---------------------------------------------------------------------------
@@ -503,7 +629,7 @@ async fn build_rules_block(
 /// appended to the system prompt)
 #[allow(clippy::too_many_arguments)]
 async fn single_shot(
-    backend: &dyn AgentBackend,
+    pass: &PipelinePass<'_>,
     cfg: &Config,
     parsed: &ParsedDiff,
     diff_text: &str,
@@ -514,7 +640,8 @@ async fn single_shot(
     rules_block: Option<&str>,
     extra_system: &str,
     temperature: Option<f64>,
-) -> anyhow::Result<(AnalysisResult, Usage)> {
+    opts: &PipelineRunOptions,
+) -> anyhow::Result<(AnalysisResult, ReviewRun)> {
     let req = ReviewRequest {
         system_prompt: prompt::system_prompt(cfg, instructions, rules_block) + extra_system,
         user_prompt: prompt::user_prompt(diff_text, parsed, cfg, truncated_files, mode),
@@ -526,17 +653,23 @@ async fn single_shot(
             max_tool_calls: cfg.max_tool_calls,
             timeout: std::time::Duration::from_secs(cfg.timeout_secs),
         },
-        model: cfg.model.clone(),
+        model: pass.model.clone(),
         temperature,
+        task_kind: TaskKind::Review,
+        workspace: opts.workspace.clone(),
+        base_ref: opts.base_ref.clone(),
+        output_schema: opts.output_schema.clone(),
+        session_context: opts.session_context.clone(),
+        ci_budget: opts.ci_budget.clone(),
     };
-    let run = backend.review(req).await?;
+    let run = pass.backend.review(req).await?;
     tracing::debug!(
         "raw model output ({} chars): {:.2000}",
         run.raw_output.len(),
         run.raw_output
     );
     let analysis = findings::parse_analysis(&run.raw_output).map_err(|e| anyhow::anyhow!("{e}"))?;
-    Ok((analysis, run.usage))
+    Ok((analysis, run))
 }
 
 /// Fault-tolerance pipeline (spec 04): analyze -> parse failure -> reformat
@@ -553,9 +686,56 @@ pub async fn analyze_with_backend(
     instructions: &RepoInstructions,
     rules_block: Option<&str>,
 ) -> anyhow::Result<(AnalysisResult, UsageTotal)> {
+    let pass = PipelinePass {
+        backend,
+        model: cfg.model.clone(),
+        reformat_model: cfg.reformat_model.clone(),
+        engine: "builtin".to_string(),
+        provider: cfg.routing.default.clone(),
+    };
+    let mut tool_trace = Vec::new();
+    let mut active_engine = String::new();
+    let mut active_provider = String::new();
+    let mut failovers = Vec::new();
+    analyze_with_pass(
+        &pass,
+        &pass,
+        cfg,
+        parsed,
+        diff_text,
+        truncated_files,
+        shared,
+        mode,
+        instructions,
+        rules_block,
+        &PipelineRunOptions::default(),
+        &mut tool_trace,
+        &mut active_engine,
+        &mut active_provider,
+        &mut failovers,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn analyze_with_pass(
+    pass: &PipelinePass<'_>,
+    reformat_pass: &PipelinePass<'_>,
+    cfg: &Config,
+    parsed: &ParsedDiff,
+    diff_text: &str,
+    truncated_files: &[String],
+    shared: &Arc<ToolShared>,
+    mode: &ReviewMode<'_>,
+    instructions: &RepoInstructions,
+    rules_block: Option<&str>,
+    opts: &PipelineRunOptions,
+    tool_trace: &mut Vec<ToolCallRecord>,
+    active_engine: &mut String,
+    active_provider: &mut String,
+    failover_events: &mut Vec<FailoverEvent>,
+) -> anyhow::Result<(AnalysisResult, UsageTotal)> {
     let mut last_err: Option<anyhow::Error> = None;
-    // Every provider call counts, including failed attempts and the reformat
-    // pass: the number reported to the user must be the number that was paid for.
     let mut usage = UsageTotal::default();
 
     for attempt in 1..=MAX_ANALYSIS_ATTEMPTS {
@@ -567,7 +747,7 @@ pub async fn analyze_with_backend(
         }
 
         let run = match single_attempt(
-            backend,
+            pass,
             cfg,
             parsed,
             diff_text,
@@ -576,6 +756,7 @@ pub async fn analyze_with_backend(
             mode,
             instructions,
             rules_block,
+            opts,
         )
         .await
         {
@@ -588,12 +769,21 @@ pub async fn analyze_with_backend(
         };
 
         usage.add(&run.usage);
+        tool_trace.extend(run.tool_trace.clone());
+        failover_events.extend(run.failover_events.clone());
+        if !run.active_engine.is_empty() {
+            *active_engine = run.active_engine.clone();
+        }
+        if !run.active_provider.is_empty() {
+            *active_provider = run.active_provider.clone();
+        }
+
         match findings::parse_analysis(&run.raw_output) {
             Ok(a) => return Ok((a, usage)),
             Err(e) => {
                 tracing::warn!("output parsing failed: {e}");
                 if !run.raw_output.trim().is_empty() {
-                    match reformat_with_backend(backend, cfg, &run.raw_output).await {
+                    match reformat_with_pass(reformat_pass, cfg, &run.raw_output, opts).await {
                         Ok((a, reformat_usage)) => {
                             usage.add(&reformat_usage);
                             tracing::info!("reformat pass recovered successfully");
@@ -618,7 +808,7 @@ pub async fn analyze_with_backend(
 /// the raw text for reformat)
 #[allow(clippy::too_many_arguments)]
 async fn single_attempt(
-    backend: &dyn AgentBackend,
+    pass: &PipelinePass<'_>,
     cfg: &Config,
     parsed: &ParsedDiff,
     diff_text: &str,
@@ -627,7 +817,8 @@ async fn single_attempt(
     mode: &ReviewMode<'_>,
     instructions: &RepoInstructions,
     rules_block: Option<&str>,
-) -> anyhow::Result<crate::agent::ReviewRun> {
+    opts: &PipelineRunOptions,
+) -> anyhow::Result<ReviewRun> {
     let req = ReviewRequest {
         system_prompt: prompt::system_prompt(cfg, instructions, rules_block),
         user_prompt: prompt::user_prompt(diff_text, parsed, cfg, truncated_files, mode),
@@ -639,18 +830,28 @@ async fn single_attempt(
             max_tool_calls: cfg.max_tool_calls,
             timeout: std::time::Duration::from_secs(cfg.timeout_secs),
         },
-        model: cfg.model.clone(),
+        model: pass.model.clone(),
         temperature: None,
+        task_kind: TaskKind::Review,
+        workspace: opts.workspace.clone(),
+        base_ref: opts.base_ref.clone(),
+        output_schema: opts.output_schema.clone(),
+        session_context: opts.session_context.clone(),
+        ci_budget: opts.ci_budget.clone(),
     };
-    backend.review(req).await.map_err(|e| anyhow::anyhow!(e))
+    pass.backend
+        .review(req)
+        .await
+        .map_err(|e| anyhow::anyhow!(e))
 }
 
 /// reformat pass (spec 04 level 4): a cheap model rewrites prose output into
 /// schema JSON
-async fn reformat_with_backend(
-    backend: &dyn AgentBackend,
+async fn reformat_with_pass(
+    pass: &PipelinePass<'_>,
     cfg: &Config,
     raw_output: &str,
+    opts: &PipelineRunOptions,
 ) -> anyhow::Result<(AnalysisResult, Usage)> {
     let req = ReviewRequest {
         system_prompt: prompt::REFORMAT_SYSTEM_PROMPT.to_string(),
@@ -660,10 +861,16 @@ async fn reformat_with_backend(
             max_tool_calls: 0,
             timeout: REFORMAT_TIMEOUT,
         },
-        model: cfg.reformat_model.clone(),
+        model: pass.reformat_model.clone(),
         temperature: cfg.temp(0.0),
+        task_kind: TaskKind::Reformat,
+        workspace: opts.workspace.clone(),
+        base_ref: opts.base_ref.clone(),
+        output_schema: opts.output_schema.clone(),
+        session_context: None,
+        ci_budget: opts.ci_budget.clone(),
     };
-    let run = backend.review(req).await?;
+    let run = pass.backend.review(req).await?;
     let analysis = findings::parse_analysis(&run.raw_output).map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok((analysis, run.usage))
 }

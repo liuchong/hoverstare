@@ -252,6 +252,34 @@ HoverStare умеет и *разрабатывать* — issues и PR прев�
   Это шлюз GitHub для maintainer (см. FAQ), а не отсутствующий ключ LLM.
 - Большие задачи делятся на бюджетные раунды; бот продолжается сам (максимум 10 раундов на PR). Он не может запускать сборку или тесты — падения CI передаются как инструкции следующему раунду.
 
+## Подключаемые агенты, мультипровайдерный роутинг и непрерывность сессий
+
+HoverStare поддерживает в `.github/hoverstare.toml`, динамическое переключение маршрута на трёх уровнях, внешние CLI-агенты (`builtin`, `claude`, `codex`, `agy`) через локальный loopback-ретранслятор (`127.0.0.1:0`) и сохранение контекста/патчей при сбоях (`notebook.jsonl`, `handoff.json`, `wip-round-N.patch`). На первом этапе поддерживается `auth = "api_key"`.
+
+### Именованные провайдеры и динамическое переключение
+
+```toml
+[providers.primary]
+preset = "commandcode"
+api_key_env = "HOVERSTARE_COMMANDCODE_API_KEY"
+
+[providers.backup]
+preset = "opencode-go"
+api_key_env = "HOVERSTARE_OPENCODE_GO_API_KEY"
+
+[routing]
+default = "builtin@primary"
+fallback = ["backup"]
+```
+
+- `@hoverstare providers` / `hoverstare providers`: таблица доступных профилей без раскрытия секретов.
+- `@hoverstare use <engine@profile>` / `use default`: переключение маршрута для PR/Issue.
+- `@hoverstare --with <engine@profile> ...`: разовое переопределение команды.
+
+### Внешние CLI-агенты и экспорт сессий
+
+Внешние процессы запускаются с `env_clear()`, изолированными каталогами конфигурации, токеном loopback-ретранслятора, контролем таймаутов `killpg`, защитой `HEAD` и экспортом `hoverstare session export|import`.
+
 ## Частые вопросы
 
 **Ошибки прав при публикации ревью?**

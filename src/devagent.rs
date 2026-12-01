@@ -9,11 +9,11 @@ use std::time::Duration;
 use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 
-use crate::agent::rig_backend::RigBackend;
+use crate::agent::factory::{AgentFactory, BuiltBackend};
 use crate::agent::tools::ToolShared;
-use crate::agent::{AgentBackend, Budget, ReviewRequest, ToolRegistry};
+use crate::agent::{Budget, ReviewRequest, SessionRunContext, TaskKind, ToolRegistry};
 use crate::config::{Actor, Config, PermissionKey};
-use crate::develop::{self};
+use crate::develop::{self, DevelopError, DevelopRunOptions};
 use crate::devqueue::{
     Idle, ItemKind, ItemState, MergeGate, Outcome, QUEUE_PREFIX, QueueState, RoundRecord,
     checklist, instruction, merge_gate, precheck, round_note, state_after_round, summary_line,
@@ -23,6 +23,14 @@ use crate::git::GitRepo;
 use crate::github::{GitHubClient, IssueComment, PullRequest, Repo};
 use crate::i18n::T;
 use crate::mention::strip_code_blocks;
+use crate::routing::{
+    ParsedCommentOverride, RouteInputs, RouteMarker, RouteStage, parse_comment_override,
+    parse_use_target, render_providers_table,
+};
+use crate::session::{
+    CiTimeBudget, FailureKind, FailureRecord, MAX_WIP_PATCH_BYTES, NotebookEvent,
+    NotebookEventKind, SessionHub, WorkerIdentity,
+};
 
 /// Hidden state marker embedded in bot comments: `<!-- hoverstare-dev:{json} -->`.
 pub const MARKER_PREFIX: &str = "<!-- hoverstare-dev:";
@@ -96,6 +104,10 @@ pub enum DevCommand {
     Merge { force: bool },
     /// `@hoverstare queue` (PR only): print the visible queue checklist
     Queue,
+    /// `@hoverstare providers`: inspect configured profiles (read-only, secret-free)
+    Providers,
+    /// `@hoverstare use <target>`: persist thread-level route switching
+    Use(String),
     /// `@hoverstare help` or `@hoverstare /help`: print unified help
     Help,
     /// Everything else: discussion (issue) or dev instruction (PR)
@@ -103,24 +115,53 @@ pub enum DevCommand {
 }
 
 pub fn parse_dev_command(body: &str) -> Option<DevCommand> {
+    parse_dev_command_with_override(body).map(|(cmd, _)| cmd)
+}
+
+pub fn parse_dev_command_with_override(body: &str) -> Option<(DevCommand, ParsedCommentOverride)> {
     // Humans naturally quote earlier commands in the same comment, so the
     // *newest* mention wins (issue #15). If that trailing mention carries no
     // command text (a bare `@hoverstare`), fall back to the previous one.
     let stripped = strip_code_blocks(body);
     let after = last_mention_tail(&stripped)?.trim();
-    let first = after.split_whitespace().next().unwrap_or("").to_lowercase();
-    Some(match first.as_str() {
+    let one_shot = parse_comment_override(after);
+    let clean = one_shot.clean_tail.trim();
+    let mut tokens = clean.split_whitespace();
+    let first = tokens.next().unwrap_or("").to_lowercase();
+    let cmd = match first.as_str() {
         "go" => DevCommand::Go,
         "merge" => DevCommand::Merge {
-            force: after
+            force: clean
                 .split_whitespace()
                 .skip(1)
                 .any(|w| w.eq_ignore_ascii_case("force")),
         },
         "queue" => DevCommand::Queue,
+        "providers" => DevCommand::Providers,
+        "use" => {
+            let target = tokens.next().unwrap_or("").trim().to_string();
+            if target.is_empty() {
+                DevCommand::Help
+            } else {
+                DevCommand::Use(target)
+            }
+        }
         "help" | "/help" => DevCommand::Help,
-        _ => DevCommand::Task(after.to_string()),
-    })
+        _ => DevCommand::Task(clean.to_string()),
+    };
+    Some((cmd, one_shot))
+}
+
+fn serialize_override(one_shot: &ParsedCommentOverride) -> Option<String> {
+    if let Some(route) = &one_shot.route {
+        return Some(route.clone());
+    }
+    match (one_shot.agent, &one_shot.provider) {
+        (Some(a), Some(p)) => Some(format!("{}@{}", a.as_str(), p)),
+        (Some(a), None) => Some(format!("{}@", a.as_str())),
+        (None, Some(p)) => Some(p.clone()),
+        (None, None) => None,
+    }
 }
 
 /// Text that follows the last `@hoverstare` mention in `stripped` (up to the
@@ -173,7 +214,7 @@ pub fn slug(title: &str) -> String {
 pub async fn run_event(cfg: &Config, ev: &DevEvent) -> anyhow::Result<String> {
     let repo = Repo::parse(&ev.repo).map_err(|e| anyhow::anyhow!("{e}"))?;
     let gh = GitHubClient::new(cfg.github_token.clone())?;
-    let Some(cmd) = parse_dev_command(&ev.body) else {
+    let Some((cmd, one_shot)) = parse_dev_command_with_override(&ev.body) else {
         return Ok("ignored: no @hoverstare command".to_string());
     };
     if cmd == DevCommand::Help {
@@ -188,10 +229,12 @@ pub async fn run_event(cfg: &Config, ev: &DevEvent) -> anyhow::Result<String> {
     }
 
     // Permission gate (spec 12): help is always allowed; self-trigger is always
-    // allowed (spec 11 §6); everything else is checked against the configured key.
+    // allowed (spec 11 §6); `providers` uses review permission; everything else uses
+    // the configured `develop` / `merge` key.
     if !ev.is_self_trigger() {
         let key = match cmd {
             DevCommand::Merge { .. } => PermissionKey::Merge,
+            DevCommand::Providers => PermissionKey::Review,
             _ => PermissionKey::Develop,
         };
         let evaluator = cfg.permissions_evaluator();
@@ -218,10 +261,283 @@ pub async fn run_event(cfg: &Config, ev: &DevEvent) -> anyhow::Result<String> {
 
     match (ev.kind, ev.is_pr) {
         (DevKind::IssueOpened, _) | (DevKind::IssueComment, false) => {
-            issue_flow(cfg, &gh, &repo, ev, cmd).await
+            issue_flow(cfg, &gh, &repo, ev, cmd, &one_shot).await
         }
-        _ => pr_flow(cfg, &gh, &repo, ev, cmd).await,
+        _ => pr_flow(cfg, &gh, &repo, ev, cmd, &one_shot).await,
     }
+}
+
+fn dev_session_scope(is_pr: bool, number: u64) -> String {
+    if is_pr {
+        format!("pr-{number}")
+    } else {
+        format!("issue-{number}")
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_dev_backend_and_session(
+    cfg: &Config,
+    stage: RouteStage,
+    comments: &[IssueComment],
+    one_shot_route: Option<&str>,
+    one_shot: &ParsedCommentOverride,
+    scope: &str,
+    session_label: &str,
+    task_kind_name: &str,
+) -> anyhow::Result<(
+    BuiltBackend,
+    Option<SessionHub>,
+    Option<SessionRunContext>,
+    u32,
+)> {
+    let thread_marker =
+        RouteMarker::latest_from_bodies(comments.iter().filter_map(|c| c.body.as_deref()));
+    let effective_one_shot = one_shot_route.or(one_shot.route.as_deref());
+    let route_inputs = RouteInputs {
+        one_shot_route: effective_one_shot,
+        one_shot_agent: one_shot.agent,
+        one_shot_provider: one_shot.provider.as_deref(),
+        thread_marker: thread_marker.as_ref(),
+        ..Default::default()
+    };
+    let built = AgentFactory::build_for_stage(cfg, stage, &route_inputs, None, 0, false)?;
+
+    let hub = match SessionHub::open(cfg.runtime.session_dir.as_deref(), scope) {
+        Ok(h) => Some(h),
+        Err(e) => {
+            tracing::warn!("unable to open session hub for {scope}: {e}");
+            None
+        }
+    };
+
+    let mut round = 1u32;
+    let session_context = if let Some(h) = &hub {
+        let handoff = h.load_handoff().unwrap_or_default();
+        let next_round = handoff.next_round();
+        let identity = WorkerIdentity::new(
+            built.route.engine,
+            &built.route.effective_model,
+            built
+                .route
+                .primary
+                .profile
+                .reasoning
+                .effort
+                .map(|e| e.as_str())
+                .unwrap_or("default"),
+            built.route.effective_context_tokens,
+            session_label,
+            format!("{}-r{next_round}", built.route.engine.as_str()),
+            h.notebook_path().display().to_string(),
+            &built.route.primary.profile.name,
+            built.route.primary.profile.protocol,
+            h.vendor_dir(built.route.engine).display().to_string(),
+            cfg.workspace.display().to_string(),
+        );
+        if let Ok(r) = h.register_run_start(built.route.engine, &identity, task_kind_name) {
+            round = r;
+        }
+        let packet = h
+            .build_context_packet(
+                built.route.engine,
+                &identity,
+                built.route.effective_context_tokens,
+            )
+            .unwrap_or_default();
+        Some(SessionRunContext {
+            scope: h.scope().to_string(),
+            session_dir: h.dir().to_path_buf(),
+            vendor_session_dir: h.vendor_dir(built.route.engine),
+            context_packet_path: h.context_packet_path(),
+            context_packet: packet,
+            identity,
+            round,
+            previous_failure: handoff.last_failure,
+        })
+    } else {
+        None
+    };
+
+    Ok((built, hub, session_context, round))
+}
+
+fn classify_failure(err: &anyhow::Error) -> (FailureKind, Vec<String>) {
+    if err.downcast_ref::<DevelopError>().is_some() {
+        return (
+            FailureKind::HeadTampered,
+            vec![
+                "Never invoke git commit, git push, git checkout, or git reset from workspace tools; HoverStare owns git history."
+                    .to_string(),
+            ],
+        );
+    }
+    let msg = format!("{err:#}").to_ascii_lowercase();
+    if msg.contains("timed out") || msg.contains("timeout") {
+        return (
+            FailureKind::Timeout,
+            vec![
+                "Break remaining work into a smaller incremental slice so edits finish before the CI soft deadline; avoid broad full-repo builds."
+                    .to_string(),
+            ],
+        );
+    }
+    if msg.contains("conflict") {
+        return (
+            FailureKind::GitConflict,
+            vec!["Resolve base branch merge conflicts manually before re-triggering.".to_string()],
+        );
+    }
+    if msg.contains("http ")
+        || msg.contains("429")
+        || msg.contains("503")
+        || msg.contains("provider")
+    {
+        return (
+            FailureKind::ProviderUnavailable,
+            vec!["Check upstream provider availability or switch route via `@hoverstare use <profile>`."
+                .to_string()],
+        );
+    }
+    if msg.contains("cli exited") || msg.contains("external agent") {
+        return (
+            FailureKind::CliError,
+            vec![
+                "Review artifacts/last-error.txt or switch engine via `@hoverstare --with builtin`."
+                    .to_string(),
+            ],
+        );
+    }
+    (
+        FailureKind::Internal,
+        vec![
+            "Inspect preserved WIP patch and error details before repeating the failed step."
+                .to_string(),
+        ],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn preserve_and_report_failure(
+    cfg: &Config,
+    gh: &GitHubClient,
+    repo: &Repo,
+    number: u64,
+    mode_tag: &str,
+    dev_round: u32,
+    session_round: u32,
+    pr_num: Option<u64>,
+    task_src: Option<u64>,
+    engine: crate::routing::EngineKind,
+    provider: &str,
+    hub: Option<&SessionHub>,
+    queue: Option<&QueueState>,
+    suggested_restart: &str,
+    err: &anyhow::Error,
+) {
+    let raw_error = format!("{err:#}");
+    let mut changed_files = Vec::new();
+    let mut wip_patch_path = None;
+    if let Ok(git) = GitRepo::open(&cfg.workspace)
+        && let Ok((patch, files)) = git.export_wip_patch(MAX_WIP_PATCH_BYTES).await
+    {
+        changed_files = files;
+        if !patch.trim().is_empty()
+            && let Some(h) = hub
+            && let Ok(p) = h.write_wip_patch(session_round, &patch)
+        {
+            wip_patch_path = Some(p.display().to_string());
+        }
+    }
+
+    let (kind, avoid_repeating) = classify_failure(err);
+    let record = FailureRecord {
+        round: session_round,
+        kind,
+        engine,
+        provider: provider.to_string(),
+        summary: raw_error
+            .lines()
+            .next()
+            .unwrap_or("develop round failed")
+            .chars()
+            .take(280)
+            .collect(),
+        raw_error,
+        changed_files,
+        wip_patch_path,
+        avoid_repeating,
+        suggested_restart: suggested_restart.to_string(),
+    };
+    if let Some(h) = hub {
+        let _ = h.record_round_failure(&record);
+    }
+
+    let marker = DevMarker {
+        m: mode_tag.to_string(),
+        r: dev_round,
+        pr: pr_num,
+        sha: None,
+        st: Some("failed".to_string()),
+        task: task_src.filter(|s| *s != 0),
+        budget: None,
+    };
+    let mut body = record.format_failure_comment();
+    body.push_str(&format!("\n\n{}", marker_text(&marker)));
+    if let Some(q) = queue {
+        body.push_str(&format!("\n\n{}", q.render()));
+    }
+    if let Err(post_err) = gh.create_issue_comment(repo, number, &body).await {
+        tracing::error!("failed to post failure report comment on #{number}: {post_err}");
+    }
+}
+
+async fn handle_providers_command(
+    cfg: &Config,
+    gh: &GitHubClient,
+    repo: &Repo,
+    number: u64,
+    comments: &[IssueComment],
+) -> anyhow::Result<String> {
+    let marker = RouteMarker::latest_from_bodies(comments.iter().filter_map(|c| c.body.as_deref()));
+    let body = render_providers_table(cfg, marker.as_ref());
+    gh.create_issue_comment(repo, number, &body).await?;
+    Ok("providers listed".to_string())
+}
+
+async fn handle_use_command(
+    cfg: &Config,
+    gh: &GitHubClient,
+    repo: &Repo,
+    number: u64,
+    is_pr: bool,
+    target: &str,
+) -> anyhow::Result<String> {
+    let marker = parse_use_target(target, &cfg.providers, &cfg.routing.default)?;
+    let desc = if marker.reset {
+        format!("default (`{}`)", cfg.routing.default)
+    } else {
+        format!("`{target}`")
+    };
+    let label = if is_pr { "PR" } else { "Issue" };
+    let body = format!(
+        "已切换本 {label} 后续任务默认路由为 {desc}。\n\n{}",
+        marker.render()
+    );
+    gh.create_issue_comment(repo, number, &body).await?;
+    let scope = dev_session_scope(is_pr, number);
+    if let Ok(hub) = SessionHub::open(cfg.runtime.session_dir.as_deref(), &scope) {
+        let _ = hub.record_event(NotebookEvent::new(
+            0,
+            NotebookEventKind::RouteChanged,
+            marker.engine.map(|e| e.as_str()).unwrap_or("default"),
+            marker.provider.as_deref().unwrap_or(&cfg.routing.default),
+            "",
+            format!("{label} route updated via @hoverstare use {target}"),
+            serde_json::json!({ "target": target, "reset": marker.reset }),
+        ));
+    }
+    Ok(format!("route switched to {target}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -234,14 +550,21 @@ async fn issue_flow(
     repo: &Repo,
     ev: &DevEvent,
     cmd: DevCommand,
+    one_shot: &ParsedCommentOverride,
 ) -> anyhow::Result<String> {
     let comments = gh.list_issue_comments(repo, ev.number).await?;
     let marker = latest_marker(&comments);
     match cmd {
         DevCommand::Merge { .. } => Ok("ignored: merge is only valid on PRs".to_string()),
         DevCommand::Queue => Ok("invalid: queue is only valid on PRs".to_string()),
+        DevCommand::Providers => {
+            handle_providers_command(cfg, gh, repo, ev.number, &comments).await
+        }
+        DevCommand::Use(target) => {
+            handle_use_command(cfg, gh, repo, ev.number, false, &target).await
+        }
         DevCommand::Help => unreachable!("handled in run_event"),
-        DevCommand::Go => implement_issue(cfg, gh, repo, ev, &comments, marker).await,
+        DevCommand::Go => implement_issue(cfg, gh, repo, ev, &comments, marker, one_shot).await,
         DevCommand::Task(text) => {
             if let Some(m) = &marker
                 && m.m == "impl"
@@ -255,12 +578,13 @@ async fn issue_flow(
                 .await?;
                 return Ok(format!("redirected to PR #{pr}"));
             }
-            discuss_round(cfg, gh, repo, ev, &comments, marker, &text).await
+            discuss_round(cfg, gh, repo, ev, &comments, marker, &text, one_shot).await
         }
     }
 }
 
 /// Discussion/plan round: read-only investigation, reply with analysis+plan.
+#[allow(clippy::too_many_arguments)]
 async fn discuss_round(
     cfg: &Config,
     gh: &GitHubClient,
@@ -269,15 +593,31 @@ async fn discuss_round(
     comments: &[IssueComment],
     marker: Option<DevMarker>,
     text: &str,
+    one_shot: &ParsedCommentOverride,
 ) -> anyhow::Result<String> {
     let round = marker.as_ref().map(|m| m.r).unwrap_or(0) + 1;
     let issue = gh.get_issue(repo, ev.number).await?;
     let thread = render_thread(&issue.title, issue.body.as_deref().unwrap_or(""), comments);
     let meta = gh.get_repo_meta(repo).await?;
-    let backend = RigBackend::from_config(cfg)?;
+    let scope = dev_session_scope(false, ev.number);
+    let session_label = format!("{}#{}", repo.full_name(), ev.number);
+    let (built, hub, session_context, session_round) = prepare_dev_backend_and_session(
+        cfg,
+        RouteStage::Explain,
+        comments,
+        None,
+        one_shot,
+        &scope,
+        &session_label,
+        "discuss",
+    )?;
+    let engine = built.route.engine;
+    let provider = built.route.primary.profile.name.clone();
+    let timeout = Duration::from_secs(300.max(cfg.timeout_secs));
+    let ci_budget = CiTimeBudget::new(timeout, cfg.runtime.mode);
     let budget = Budget {
         max_tool_calls: cfg.max_tool_calls.max(20),
-        timeout: Duration::from_secs(300),
+        timeout,
     };
     let shared = ToolShared::new(
         cfg.workspace.clone(),
@@ -305,13 +645,71 @@ async fn discuss_round(
             ..Default::default()
         },
         budget,
-        model: cfg.model.clone(),
+        model: built.route.effective_model.clone(),
         temperature: cfg.temp(0.0),
+        task_kind: TaskKind::Discuss,
+        workspace: Some(cfg.workspace.clone()),
+        base_ref: Some(meta.default_branch.clone()),
+        output_schema: None,
+        session_context,
+        ci_budget: Some(ci_budget),
     };
-    let run = backend.review(req).await?;
+    let run = match built.backend.review(req).await {
+        Ok(r) => r,
+        Err(e) => {
+            let err: anyhow::Error = e.into();
+            preserve_and_report_failure(
+                cfg,
+                gh,
+                repo,
+                ev.number,
+                "plan",
+                round,
+                session_round,
+                None,
+                None,
+                engine,
+                &provider,
+                hub.as_ref(),
+                None,
+                "@hoverstare <your question or clarify>",
+                &err,
+            )
+            .await;
+            return Err(err);
+        }
+    };
     let reply = run.raw_output.trim();
     if reply.is_empty() {
-        anyhow::bail!("model returned an empty reply");
+        let err = anyhow::anyhow!("model returned an empty reply");
+        preserve_and_report_failure(
+            cfg,
+            gh,
+            repo,
+            ev.number,
+            "plan",
+            round,
+            session_round,
+            None,
+            None,
+            engine,
+            &provider,
+            hub.as_ref(),
+            None,
+            "@hoverstare <your question>",
+            &err,
+        )
+        .await;
+        return Err(err);
+    }
+    if let Some(h) = &hub {
+        let _ = h.record_round_success(
+            session_round,
+            engine,
+            &run.active_provider,
+            run.vendor_session_id.as_deref().unwrap_or(""),
+            &format!("discuss round {round} replied"),
+        );
     }
     let marker = DevMarker {
         m: "plan".into(),
@@ -343,6 +741,7 @@ async fn implement_issue(
     ev: &DevEvent,
     comments: &[IssueComment],
     marker: Option<DevMarker>,
+    one_shot: &ParsedCommentOverride,
 ) -> anyhow::Result<String> {
     if let Some(m) = &marker
         && m.m == "impl"
@@ -355,9 +754,6 @@ async fn implement_issue(
     let thread = render_thread(&title, issue.body.as_deref().unwrap_or(""), comments);
 
     let git = GitRepo::open(&cfg.workspace)?;
-    // Revision this flow starts from. Recorded in the pull request body so every
-    // later round of the same flow builds the same source instead of whatever
-    // master happens to be, which also lets the pinned build reuse its cache.
     let flow_revision = git.run(&["rev-parse", "HEAD"]).await?;
     let token = dev_token(cfg);
     git.set_remote(
@@ -374,12 +770,28 @@ async fn implement_issue(
     )
     .await?;
     let branch = format!("hoverstare/issue-{}-{}", ev.number, slug(&title));
-    // checkout -B is idempotent: a retried `go` after a no-change round still works
     git.checkout_reset(
         &branch,
         &format!("refs/remotes/devpush/{}", meta.default_branch),
     )
     .await?;
+
+    let scope = dev_session_scope(false, ev.number);
+    let session_label = format!("{}#{}", repo.full_name(), ev.number);
+    let (built, hub, session_context, session_round) = prepare_dev_backend_and_session(
+        cfg,
+        RouteStage::Develop,
+        comments,
+        None,
+        one_shot,
+        &scope,
+        &session_label,
+        "implement_issue",
+    )?;
+    let engine = built.route.engine;
+    let provider = built.route.primary.profile.name.clone();
+    let dev_timeout = Duration::from_secs(cfg.timeout_secs.max(develop::DEFAULT_TIMEOUT.as_secs()));
+    let ci_budget = CiTimeBudget::new(dev_timeout, cfg.runtime.mode);
 
     let task = format!(
         "Implement the agreed plan for GitHub issue #{}.\n\n[Issue: {}]\n{}\n\n[Discussion and plan]\n{}\n\n\
@@ -389,21 +801,77 @@ async fn implement_issue(
         issue.body.unwrap_or_default(),
         thread
     );
-    let backend = RigBackend::from_config(cfg)?;
-    let outcome = develop::run(develop::DevelopRequest {
-        workspace: &cfg.workspace,
-        task: &task,
-        commit_hint: &title,
-        dry_run: false,
-        backend: &backend,
-        model: &cfg.model,
-        temperature: cfg.temp(0.0),
-        budget_calls: cfg.max_tool_calls.max(develop::DEFAULT_BUDGET_CALLS),
-        commit_identity: commit_identity_for(cfg, &ev.author),
-    })
-    .await?;
+    let outcome = match develop::run_with_options(
+        develop::DevelopRequest {
+            workspace: &cfg.workspace,
+            task: &task,
+            commit_hint: &title,
+            dry_run: false,
+            backend: built.backend.as_ref(),
+            model: &built.route.effective_model,
+            temperature: cfg.temp(0.0),
+            budget_calls: cfg.max_tool_calls.max(develop::DEFAULT_BUDGET_CALLS),
+            commit_identity: commit_identity_for(cfg, &ev.author),
+        },
+        DevelopRunOptions {
+            base_ref: Some(meta.default_branch.clone()),
+            ci_budget: Some(ci_budget),
+            session_context,
+            engine,
+            provider: provider.clone(),
+        },
+    )
+    .await
+    {
+        Ok(o) => o,
+        Err(e) => {
+            preserve_and_report_failure(
+                cfg,
+                gh,
+                repo,
+                ev.number,
+                "plan",
+                marker.as_ref().map(|m| m.r).unwrap_or(0),
+                session_round,
+                None,
+                None,
+                engine,
+                &provider,
+                hub.as_ref(),
+                None,
+                "@hoverstare go",
+                &e,
+            )
+            .await;
+            return Err(e);
+        }
+    };
+    if let Some(h) = &hub {
+        for fb in &outcome.failover_events {
+            let _ = h.record_event(NotebookEvent::new(
+                session_round,
+                NotebookEventKind::FailoverSwitched,
+                &outcome.active_engine,
+                &fb.to_provider,
+                "",
+                format!(
+                    "failover from {} to {}: {}",
+                    fb.from_provider, fb.to_provider, fb.reason
+                ),
+                serde_json::json!({ "from": fb.from_provider, "to": fb.to_provider }),
+            ));
+        }
+    }
     if outcome.commit.is_none() {
-        // Nothing changed: do not open an empty PR.
+        if let Some(h) = &hub {
+            let _ = h.record_round_success(
+                session_round,
+                engine,
+                &outcome.active_provider,
+                outcome.vendor_session_id.as_deref().unwrap_or(""),
+                "implement_issue completed with no changes",
+            );
+        }
         tracing::warn!(
             "implement_issue: no changes (budget_exhausted={}); agent summary: {}",
             outcome.budget_exhausted,
@@ -418,6 +886,15 @@ async fn implement_issue(
         return Ok("no changes; PR not created".into());
     }
     git.push("devpush", &branch).await?;
+    if let Some(h) = &hub {
+        let _ = h.record_round_success(
+            session_round,
+            engine,
+            &outcome.active_provider,
+            outcome.vendor_session_id.as_deref().unwrap_or(""),
+            &format!("opened branch {branch}"),
+        );
+    }
     // Untrusted model text: markup that failed as a tool call must not become a
     // pull request body, where humans read it and later rounds inherit it.
     let summary = crate::sanitize::model_text(&outcome.summary);
@@ -465,6 +942,7 @@ async fn pr_flow(
     repo: &Repo,
     ev: &DevEvent,
     cmd: DevCommand,
+    one_shot: &ParsedCommentOverride,
 ) -> anyhow::Result<String> {
     let pr = gh.get_pull_request(repo, ev.number).await?;
     // Same-repo branches only (spec 11 §2: no fork handling).
@@ -486,16 +964,34 @@ async fn pr_flow(
     match cmd {
         DevCommand::Merge { force } => merge_flow(cfg, gh, repo, ev, &pr, force).await,
         DevCommand::Queue => queue_flow(gh, repo, ev).await,
+        DevCommand::Providers => {
+            let comments = gh.list_issue_comments(repo, ev.number).await?;
+            handle_providers_command(cfg, gh, repo, ev.number, &comments).await
+        }
+        DevCommand::Use(target) => {
+            handle_use_command(cfg, gh, repo, ev.number, true, &target).await
+        }
         DevCommand::Help => unreachable!("handled in run_event"),
         // A continuation pulls the queue's next item (spec 11 §6); the bot's
         // `@hoverstare continue` self-trigger parses as a task, so route it here
         // rather than enqueueing it as a human instruction.
         DevCommand::Task(_) if ev.is_self_trigger() => {
-            pr_dev_round(cfg, gh, repo, ev, &pr, RoundTrigger::Continue).await
+            pr_dev_round(cfg, gh, repo, ev, &pr, RoundTrigger::Continue, one_shot).await
         }
-        DevCommand::Go => pr_dev_round(cfg, gh, repo, ev, &pr, RoundTrigger::Continue).await,
+        DevCommand::Go => {
+            pr_dev_round(cfg, gh, repo, ev, &pr, RoundTrigger::Continue, one_shot).await
+        }
         DevCommand::Task(text) => {
-            pr_dev_round(cfg, gh, repo, ev, &pr, RoundTrigger::Instruction(&text)).await
+            pr_dev_round(
+                cfg,
+                gh,
+                repo,
+                ev,
+                &pr,
+                RoundTrigger::Instruction(&text),
+                one_shot,
+            )
+            .await
         }
     }
 }
@@ -512,11 +1008,29 @@ enum RoundTrigger<'a> {
 
 /// The queue's next item whose source comment still carries an instruction
 /// (spec 11 §6 dequeue order).
+#[cfg(test)]
 fn dequeue(queue: &QueueState, comments: &[IssueComment]) -> Option<(u64, String)> {
     queue
         .ordered()
         .into_iter()
         .find_map(|item| instruction(comments, item.src).map(|text| (item.src, text)))
+}
+
+fn dequeue_with_route(
+    queue: &QueueState,
+    comments: &[IssueComment],
+) -> Option<(u64, String, Option<String>)> {
+    queue.ordered().into_iter().find_map(|item| {
+        instruction(comments, item.src).map(|raw| {
+            let parsed = parse_comment_override(&raw);
+            let clean = if parsed.clean_tail.trim().is_empty() {
+                raw
+            } else {
+                parsed.clean_tail
+            };
+            (item.src, clean, item.route.clone())
+        })
+    })
 }
 
 /// How a finished round ends (spec 11 §6). The automatic chain only continues
@@ -553,13 +1067,11 @@ async fn pr_dev_round(
     ev: &DevEvent,
     pr: &PullRequest,
     trigger: RoundTrigger<'_>,
+    one_shot: &ParsedCommentOverride,
 ) -> anyhow::Result<String> {
     let comments = gh.list_issue_comments(repo, ev.number).await?;
     let latest = latest_marker(&comments);
     let round = latest.as_ref().map(|m| m.r).unwrap_or(0) + 1;
-    // Queue guard (spec 11 §6): the marker as the queue sees it. A self-trigger
-    // comment carries the round it just finished, so it claims the next one; a
-    // human instruction claims nothing and always gets to run.
     let record = latest.map(|m| RoundRecord {
         r: m.r,
         st: m.st.as_deref().and_then(Outcome::parse),
@@ -568,11 +1080,7 @@ async fn pr_dev_round(
         budget_exhausted: m.budget.unwrap_or(false),
     });
     match precheck(round, MAX_PR_ROUNDS, ev.claimed_round(), record.as_ref()) {
-        // A newer run already completed this round: no comment, no commit, no
-        // self-trigger — the run leaves the PR exactly as it found it.
         Some(Idle::StaleClaim) => return Ok("stale claim: nothing written".into()),
-        // The round cap is the fuse for the automatic chain; a maintainer's
-        // request may still start a round (spec 11 §6).
         Some(_) if !round_allowed(round, !ev.is_self_trigger()) => {
             gh.create_issue_comment(
                 repo,
@@ -585,16 +1093,15 @@ async fn pr_dev_round(
         Some(_) | None => {}
     }
 
-    // Queue (spec 11 §6): a human instruction joins the queue (idempotent by
-    // comment id); a continuation pulls the queue's next open item. A review
-    // body has no comment id, so it runs directly, outside the queue.
     let mut queue = QueueState::latest(&comments).unwrap_or_default();
     let mut direct: Option<String> = None;
+    let encoded_override = serialize_override(one_shot);
     if let RoundTrigger::Instruction(text) = trigger {
         match ev.comment_id {
             Some(id) => {
-                if let Err(err) = queue.enqueue(id, ItemKind::Human, text) {
-                    // A refused instruction is reported loudly, never dropped.
+                if let Err(err) =
+                    queue.enqueue_with_route(id, ItemKind::Human, text, encoded_override.clone())
+                {
                     gh.create_issue_comment(repo, ev.number, &err.message())
                         .await?;
                     return Ok("instruction not queued".into());
@@ -603,21 +1110,22 @@ async fn pr_dev_round(
             None => direct = Some(text.to_string()),
         }
     }
-    let (src, instruction_text) = match direct.as_deref().filter(|t| !t.trim().is_empty()) {
-        Some(text) => (0u64, text.to_string()),
-        None => match dequeue(&queue, &comments) {
-            Some((src, text)) => (src, text),
-            None => {
-                let msg = if queue.open_count() == 0 {
-                    Idle::EmptyQueue.message()
-                } else {
-                    "队列中的任务源评论已不可见，无法执行；请重新下达指令。"
-                };
-                gh.create_issue_comment(repo, ev.number, msg).await?;
-                return Ok("nothing queued to run".into());
-            }
-        },
-    };
+    let (src, instruction_text, item_route) =
+        match direct.as_deref().filter(|t| !t.trim().is_empty()) {
+            Some(text) => (0u64, text.to_string(), encoded_override),
+            None => match dequeue_with_route(&queue, &comments) {
+                Some(found) => found,
+                None => {
+                    let msg = if queue.open_count() == 0 {
+                        Idle::EmptyQueue.message()
+                    } else {
+                        "队列中的任务源评论已不可见，无法执行；请重新下达指令。"
+                    };
+                    gh.create_issue_comment(repo, ev.number, msg).await?;
+                    return Ok("nothing queued to run".into());
+                }
+            },
+        };
 
     let git = GitRepo::open(&cfg.workspace)?;
     let token = dev_token(cfg);
@@ -705,27 +1213,114 @@ async fn pr_dev_round(
         Err(error) => return Err(error.into()),
     }
 
+    let scope = dev_session_scope(true, ev.number);
+    let session_label = format!("{}#{}", repo.full_name(), ev.number);
+    let empty_override = ParsedCommentOverride::default();
+    let active_one_shot = if ev.is_self_trigger() {
+        &empty_override
+    } else {
+        one_shot
+    };
+    let (built, hub, session_context, session_round) = prepare_dev_backend_and_session(
+        cfg,
+        RouteStage::Develop,
+        &comments,
+        item_route.as_deref(),
+        active_one_shot,
+        &scope,
+        &session_label,
+        "pr_dev_round",
+    )?;
+    let engine = built.route.engine;
+    let provider = built.route.primary.profile.name.clone();
+    let dev_timeout = Duration::from_secs(cfg.timeout_secs.max(develop::DEFAULT_TIMEOUT.as_secs()));
+    let ci_budget = CiTimeBudget::new(dev_timeout, cfg.runtime.mode);
+
     let task = format!(
         "You are developing on the branch `{branch}` of PR #{}.\n\n[Instruction from the PR discussion]\n{}\n\n\
          Implement the instruction now, staying minimal and focused.",
         ev.number, instruction_text
     );
-    let backend = RigBackend::from_config(cfg)?;
-    let outcome = develop::run(develop::DevelopRequest {
-        workspace: &cfg.workspace,
-        task: &task,
-        commit_hint: &instruction_text,
-        dry_run: false,
-        backend: &backend,
-        model: &cfg.model,
-        temperature: cfg.temp(0.0),
-        budget_calls: cfg.max_tool_calls.max(develop::DEFAULT_BUDGET_CALLS),
-        commit_identity: commit_identity_for(cfg, &ev.author),
-    })
-    .await?;
+    let outcome = match develop::run_with_options(
+        develop::DevelopRequest {
+            workspace: &cfg.workspace,
+            task: &task,
+            commit_hint: &instruction_text,
+            dry_run: false,
+            backend: built.backend.as_ref(),
+            model: &built.route.effective_model,
+            temperature: cfg.temp(0.0),
+            budget_calls: cfg.max_tool_calls.max(develop::DEFAULT_BUDGET_CALLS),
+            commit_identity: commit_identity_for(cfg, &ev.author),
+        },
+        DevelopRunOptions {
+            base_ref: Some(base.clone()),
+            ci_budget: Some(ci_budget),
+            session_context,
+            engine,
+            provider: provider.clone(),
+        },
+    )
+    .await
+    {
+        Ok(o) => o,
+        Err(e) => {
+            if src != 0 {
+                queue.set_state(src, ItemState::Failed);
+            }
+            preserve_and_report_failure(
+                cfg,
+                gh,
+                repo,
+                ev.number,
+                "impl",
+                round,
+                session_round,
+                Some(ev.number),
+                Some(src),
+                engine,
+                &provider,
+                hub.as_ref(),
+                Some(&queue),
+                "@hoverstare --with builtin continue",
+                &e,
+            )
+            .await;
+            return Err(e);
+        }
+    };
+    if let Some(h) = &hub {
+        for fb in &outcome.failover_events {
+            let _ = h.record_event(NotebookEvent::new(
+                session_round,
+                NotebookEventKind::FailoverSwitched,
+                &outcome.active_engine,
+                &fb.to_provider,
+                "",
+                format!(
+                    "failover from {} to {}: {}",
+                    fb.from_provider, fb.to_provider, fb.reason
+                ),
+                serde_json::json!({ "from": fb.from_provider, "to": fb.to_provider }),
+            ));
+        }
+    }
     let ok = outcome.commit.is_some();
     if ok {
         git.push("devpush", branch).await?;
+    }
+    if let Some(h) = &hub {
+        let _ = h.record_round_success(
+            session_round,
+            engine,
+            &outcome.active_provider,
+            outcome.vendor_session_id.as_deref().unwrap_or(""),
+            if ok {
+                "pr_dev_round committed and pushed"
+            } else {
+                "pr_dev_round finished with no changes"
+            },
+        );
     }
     let outcome_st = if ok { Outcome::Ok } else { Outcome::Nochange };
     // The round's result lands on the queue (spec 11 §6): a landed item is done,

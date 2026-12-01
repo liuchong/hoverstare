@@ -68,6 +68,40 @@ Your final reply MUST be exactly one JSON object: no prose, no explanation, no m
     s
 }
 
+/// Append CI runtime time-budget instructions and cross-engine session continuity
+/// context (including `[PREVIOUS RUN STATE & LESSONS LEARNED]` when present) (spec 23).
+pub fn augment_with_runtime_context(
+    base_system: &str,
+    ci_budget: Option<&crate::session::CiTimeBudget>,
+    session: Option<&crate::agent::SessionRunContext>,
+    is_develop: bool,
+) -> String {
+    let mut out = base_system.to_string();
+
+    if let Some(budget) = ci_budget {
+        let prelude = budget.render_ci_prelude(is_develop);
+        if !prelude.is_empty() && !out.contains("[CI RUNTIME ENVIRONMENT]") {
+            out.push_str("\n\n");
+            out.push_str(&prelude);
+        }
+    }
+
+    if let Some(ctx) = session
+        && !ctx.context_packet.trim().is_empty()
+        && !out.contains("[SESSION CONTINUITY CONTEXT]")
+    {
+        out.push_str("\n\n[SESSION CONTINUITY CONTEXT]\n");
+        out.push_str(&format!(
+            "Session context file (read-only): {:?}\n\
+             Read-only shared session directory (contains notebook.jsonl, handoff.json, and prior vendors/): {:?}\n\n",
+            ctx.context_packet_path, ctx.session_dir
+        ));
+        out.push_str(ctx.context_packet.trim());
+    }
+
+    crate::sanitize::redact_secrets(&out)
+}
+
 /// Review-mode context (incremental review and open findings, spec 07).
 #[derive(Default)]
 pub struct ReviewMode<'a> {

@@ -256,6 +256,34 @@ HoverStare kann auch *entwickeln* — Issues und PRs werden zu einer dialoggeste
   Das ist GitHubs Maintainer-Freigabe (siehe FAQ), kein fehlender LLM-Schlüssel.
 - Große Aufgaben werden in budgetierte Runden geschnitten; der Bot setzt sich selbst fort (max. 10 Runden pro PR). Er kann keine Builds oder Tests ausführen — CI-Fehler werden als Anweisungen an die nächste Runde weitergereicht.
 
+## Erweiterbare Agenten, Multi-Provider-Routing & Sitzungskontinuität
+
+HoverStare unterstützt in `.github/hoverstare.toml`, dreistufiges Routing, optionale externe CLI-Engines (`builtin`, `claude`, `codex`, `agy`) über ein lokales Loopback-Protokoll-Relay (`127.0.0.1:0`) sowie zustandsbasierte Wiederaufnahme (`notebook.jsonl`, `handoff.json`, `wip-round-N.patch`). Phase 1 unterstützt `auth = "api_key"`.
+
+### Benannte Provider & dynamisches Umschalten
+
+```toml
+[providers.primary]
+preset = "commandcode"
+api_key_env = "HOVERSTARE_COMMANDCODE_API_KEY"
+
+[providers.backup]
+preset = "opencode-go"
+api_key_env = "HOVERSTARE_OPENCODE_GO_API_KEY"
+
+[routing]
+default = "builtin@primary"
+fallback = ["backup"]
+```
+
+- `@hoverstare providers` / `hoverstare providers`: schreibgeschützte Statusübersicht ohne Schlüssel.
+- `@hoverstare use <engine@profile>` / `use default`: persistente Routenwahl im Thread.
+- `@hoverstare --with <engine@profile> ...`: einmalige Überschreibung für einen Befehl.
+
+### Externe CLI-Agenten & Sitzungsexport
+
+Externe Prozesse laufen mit `env_clear()`, isolierten Home-/Konfigurationsverzeichnissen, Einmal-Relay-Token, CI-Timeouts per `killpg`, `HEAD`-Schutz sowie `hoverstare session export|import`.
+
 ## FAQ
 
 **Berechtigungsfehler beim Veröffentlichen?**

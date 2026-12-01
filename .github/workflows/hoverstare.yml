@@ -314,18 +314,39 @@ jobs:
           fi
           echo "::notice::commit signing ready (key $key_id, status $status)"
 
-      # 路由（spec 09/11）：pull_request -> review；纯 issue -> develop；
-      # PR 评论 review|explain|help|空 -> mention；其余 -> develop
+      - name: Restore HoverStare session cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          path: ${{ runner.temp }}/hoverstare-sessions
+          key: hoverstare-session-${{ github.event.pull_request.number || github.event.issue.number || inputs.pr || 'default' }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            hoverstare-session-${{ github.event.pull_request.number || github.event.issue.number || inputs.pr || 'default' }}-
+
+      # 路由（spec 09/11/20）：pull_request -> review；纯 issue -> develop；
+      # PR 评论（剥离前置 --with/--agent/--provider 后）review|explain|help|providers|use|空 -> mention；其余 -> develop
       - name: Run hoverstare
         env:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
           GH_PAT: ${{ secrets.GH_PAT }}
           OPENAI_API_KEY: ${{ secrets.HOVERSTARE_LLM_KEY }}
           OPENAI_BASE_URL: ${{ vars.HOVERSTARE_LLM_BASE_URL }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          KIMI_API_KEY: ${{ secrets.KIMI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          HOVERSTARE_COMMANDCODE_API_KEY: ${{ secrets.HOVERSTARE_COMMANDCODE_API_KEY }}
+          HOVERSTARE_OPENCODE_GO_API_KEY: ${{ secrets.HOVERSTARE_OPENCODE_GO_API_KEY }}
+          HOVERSTARE_ROUTE: ${{ vars.HOVERSTARE_ROUTE }}
+          HOVERSTARE_AGENT: ${{ vars.HOVERSTARE_AGENT }}
+          HOVERSTARE_PROVIDER: ${{ vars.HOVERSTARE_PROVIDER }}
           HOVERSTARE_MODEL: ${{ vars.HOVERSTARE_MODEL }}
           HOVERSTARE_THINKING: ${{ vars.HOVERSTARE_THINKING }}
           HOVERSTARE_REASONING_EFFORT: ${{ vars.HOVERSTARE_REASONING_EFFORT }}
           HOVERSTARE_CONTEXT_TOKENS: ${{ vars.HOVERSTARE_CONTEXT_TOKENS }}
+          HOVERSTARE_SESSION_DIR: ${{ runner.temp }}/hoverstare-sessions
           # Build provenance (spec 11 §6): the round report names the revision
           # the binary was built from. Pinned builds export `commit`; event and
           # manual builds fall back to the event's own revision.
@@ -333,7 +354,30 @@ jobs:
           HOVERSTARE_BUILT_FROM: ${{ steps.source.outputs.commit || github.sha }}
         run: |
           set -euo pipefail
+          mkdir -p "$HOVERSTARE_SESSION_DIR"
           bin="${{ steps.binary.outputs.path }}"
+
+          strip_route_flags() {
+            local raw="$1"
+            local -a toks=()
+            read -r -a toks <<< "$raw" || true
+            local i=0
+            local n=${#toks[@]}
+            while [ "$i" -lt "$n" ]; do
+              case "${toks[$i]}" in
+                --with|--agent|--provider)
+                  i=$((i + 2)) ;;
+                --with=*|--agent=*|--provider=*)
+                  i=$((i + 1)) ;;
+                *)
+                  break ;;
+              esac
+            done
+            if [ "$i" -lt "$n" ]; then
+              printf '%s' "${toks[$i]}"
+            fi
+          }
+
           cmd="review"
           case "${{ github.event_name }}" in
             workflow_dispatch)
@@ -352,9 +396,9 @@ jobs:
               else
                 after=$(jq -r '.comment.body // ""' "$GITHUB_EVENT_PATH" \
                   | { grep -oE '@hoverstare.*' || true; } | head -1)
-                after="$(echo "${after#@hoverstare}" | xargs || true)"
-                word="$(echo "$after" | awk '{print tolower($1)}')"
-                if [ -z "$after" ] || [ "$word" = "review" ] || [ "$word" = "explain" ] || [ "$word" = "help" ]; then
+                after="${after#@hoverstare}"
+                word=$(strip_route_flags "$after" | tr '[:upper:]' '[:lower:]')
+                if [ -z "$word" ] || [ "$word" = "review" ] || [ "$word" = "explain" ] || [ "$word" = "help" ] || [ "$word" = "/help" ] || [ "$word" = "providers" ] || [ "$word" = "use" ]; then
                   cmd="mention"
                 else
                   cmd="develop"
@@ -363,9 +407,9 @@ jobs:
             pull_request_review_comment|pull_request_review)
               after=$(jq -r '.comment.body // .review.body // ""' "$GITHUB_EVENT_PATH" \
                 | { grep -oE '@hoverstare.*' || true; } | head -1)
-              after="$(echo "${after#@hoverstare}" | xargs || true)"
-              word="$(echo "$after" | awk '{print tolower($1)}')"
-              if [ -z "$after" ] || [ "$word" = "review" ] || [ "$word" = "explain" ] || [ "$word" = "help" ]; then
+              after="${after#@hoverstare}"
+              word=$(strip_route_flags "$after" | tr '[:upper:]' '[:lower:]')
+              if [ -z "$word" ] || [ "$word" = "review" ] || [ "$word" = "explain" ] || [ "$word" = "help" ] || [ "$word" = "/help" ] || [ "$word" = "providers" ] || [ "$word" = "use" ]; then
                 cmd="mention"
               else
                 cmd="develop"
@@ -374,3 +418,12 @@ jobs:
               cmd="review" ;;
           esac
           "$bin" "$cmd"
+
+      - name: Save HoverStare session cache
+        if: always()
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          path: ${{ runner.temp }}/hoverstare-sessions
+          key: hoverstare-session-${{ github.event.pull_request.number || github.event.issue.number || inputs.pr || 'default' }}-${{ github.run_id }}-${{ github.run_attempt }}

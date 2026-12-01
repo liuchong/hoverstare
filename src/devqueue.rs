@@ -160,6 +160,9 @@ pub struct Item {
     pub kind: ItemKind,
     #[serde(default)]
     pub state: ItemState,
+    /// Optional one-shot route override (`--with` / `--agent` / `--provider`) for this item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
 }
 
 /// The queue as stored in the marker. Items are in arrival order.
@@ -215,6 +218,16 @@ impl QueueState {
     /// Append one instruction. Idempotent per source comment, and loudly
     /// refuses (never silently drops) when a cap would be exceeded.
     pub fn enqueue(&mut self, src: u64, kind: ItemKind, text: &str) -> Result<(), QueueError> {
+        self.enqueue_with_route(src, kind, text, None)
+    }
+
+    pub fn enqueue_with_route(
+        &mut self,
+        src: u64,
+        kind: ItemKind,
+        text: &str,
+        route: Option<String>,
+    ) -> Result<(), QueueError> {
         if self.items.iter().any(|i| i.src == src) {
             return Ok(()); // the same comment triggers at most one item
         }
@@ -229,6 +242,7 @@ impl QueueState {
             src,
             kind,
             state: ItemState::Pending,
+            route,
         });
         Ok(())
     }
@@ -750,21 +764,25 @@ mod tests {
                 src: 5,
                 kind: ItemKind::Human,
                 state: ItemState::Pending,
+                route: None,
             },
             Item {
                 src: 3,
                 kind: ItemKind::Bot,
                 state: ItemState::Pending,
+                route: None,
             },
             Item {
                 src: 9,
                 kind: ItemKind::Human,
                 state: ItemState::Pending,
+                route: None,
             },
             Item {
                 src: 7,
                 kind: ItemKind::Human,
                 state: ItemState::Done,
+                route: None,
             },
         ];
         // humans win over the older bot item; among humans the lowest id is next

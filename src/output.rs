@@ -163,6 +163,8 @@ pub struct RunMeta {
     pub usage: UsageTotal,
     pub duration_ms: u128,
     pub terminal: TerminalState,
+    pub engine: Option<String>,
+    pub provider: Option<String>,
 }
 
 /// Everything one structured document needs.
@@ -176,23 +178,44 @@ pub struct RunReport<'a> {
 /// The JSON document (spec 16 §2).
 pub fn json(report: &RunReport<'_>) -> serde_json::Value {
     let summary = report.ledger.summary();
+    let mut run_obj = serde_json::Map::new();
+    run_obj.insert("form".into(), serde_json::json!(form()));
+    run_obj.insert(
+        "repository".into(),
+        serde_json::json!(report.meta.repository),
+    );
+    run_obj.insert(
+        "change_request".into(),
+        serde_json::json!(report.meta.change_request),
+    );
+    run_obj.insert("revision".into(), serde_json::json!(report.meta.revision));
+    run_obj.insert("model".into(), serde_json::json!(report.meta.model));
+    if let Some(engine) = &report.meta.engine {
+        run_obj.insert("engine".into(), serde_json::json!(engine));
+    }
+    if let Some(provider) = &report.meta.provider {
+        run_obj.insert("provider".into(), serde_json::json!(provider));
+    }
+    run_obj.insert(
+        "usage".into(),
+        serde_json::json!({
+            "input_tokens": report.meta.usage.input_tokens,
+            "output_tokens": report.meta.usage.output_tokens,
+            "cached_input_tokens": report.meta.usage.cached_input_tokens,
+            "calls": report.meta.usage.calls,
+        }),
+    );
+    run_obj.insert(
+        "timing".into(),
+        serde_json::json!({ "duration_ms": report.meta.duration_ms }),
+    );
+    run_obj.insert(
+        "terminal".into(),
+        serde_json::json!(report.meta.terminal.as_str()),
+    );
     serde_json::json!({
         "schema_version": SCHEMA_VERSION,
-        "run": {
-            "form": form(),
-            "repository": report.meta.repository,
-            "change_request": report.meta.change_request,
-            "revision": report.meta.revision,
-            "model": report.meta.model,
-            "usage": {
-                "input_tokens": report.meta.usage.input_tokens,
-                "output_tokens": report.meta.usage.output_tokens,
-                "cached_input_tokens": report.meta.usage.cached_input_tokens,
-                "calls": report.meta.usage.calls,
-            },
-            "timing": { "duration_ms": report.meta.duration_ms },
-            "terminal": report.meta.terminal.as_str(),
-        },
+        "run": serde_json::Value::Object(run_obj),
         "units": units_json(report.ledger),
         "findings": findings_json(report.findings),
         "resolutions": sorted_fingerprints(report.resolutions),
@@ -542,6 +565,8 @@ mod tests {
             },
             duration_ms: 42,
             terminal: TerminalState::Ok,
+            engine: None,
+            provider: None,
         }
     }
 

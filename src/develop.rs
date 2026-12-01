@@ -7,21 +7,57 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::agent::{
-    AgentBackend, Budget, ReviewRequest, ToolProfile, ToolRegistry, tools::ToolShared,
+    AgentBackend, Budget, ReviewRequest, SessionRunContext, TaskKind, ToolProfile, ToolRegistry,
+    tools::ToolShared,
 };
 use crate::git::{CommitAuthor, GitRepo};
+use crate::relay::FailoverEvent;
+use crate::routing::EngineKind;
+use crate::session::CiTimeBudget;
 
 /// Default implement-round budget (spec 11 §4).
 pub const DEFAULT_BUDGET_CALLS: u32 = 40;
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
+
+#[derive(Debug, thiserror::Error)]
+pub enum DevelopError {
+    #[error(
+        "HEAD immutability violation: develop backend mutated git HEAD from {before} to {after}"
+    )]
+    HeadTampered { before: String, after: String },
+}
+
+pub struct DevelopRunOptions {
+    pub base_ref: Option<String>,
+    pub ci_budget: Option<CiTimeBudget>,
+    pub session_context: Option<SessionRunContext>,
+    pub engine: EngineKind,
+    pub provider: String,
+}
+
+impl Default for DevelopRunOptions {
+    fn default() -> Self {
+        Self {
+            base_ref: None,
+            ci_budget: None,
+            session_context: None,
+            engine: EngineKind::Builtin,
+            provider: String::new(),
+        }
+    }
+}
 
 pub struct DevelopOutcome {
     pub summary: String,
     /// Commit sha when a commit was created.
     pub commit: Option<String>,
     pub dry_run: bool,
-    /// The tool-call budget ran out mid-loop (self-trigger signal, spec 11 §6).
+    /// The tool-call/time budget ran out mid-loop (self-trigger signal, spec 11 §6).
     pub budget_exhausted: bool,
+    pub active_engine: String,
+    pub active_provider: String,
+    pub failover_events: Vec<FailoverEvent>,
+    pub vendor_session_id: Option<String>,
 }
 
 /// System prompt for develop mode (spec 11). Kept separate from the review
@@ -63,6 +99,13 @@ pub struct DevelopRequest<'a> {
 /// Run one develop round locally: agent works the task in the workspace,
 /// then changes are committed (unless `dry_run`).
 pub async fn run(req: DevelopRequest<'_>) -> anyhow::Result<DevelopOutcome> {
+    run_with_options(req, DevelopRunOptions::default()).await
+}
+
+pub async fn run_with_options(
+    req: DevelopRequest<'_>,
+    opts: DevelopRunOptions,
+) -> anyhow::Result<DevelopOutcome> {
     let DevelopRequest {
         workspace,
         task,
@@ -75,13 +118,22 @@ pub async fn run(req: DevelopRequest<'_>) -> anyhow::Result<DevelopOutcome> {
         commit_identity,
     } = req;
     let git = GitRepo::open(workspace)?;
-    let base_ref = git
-        .current_branch()
-        .await
-        .unwrap_or_else(|_| "HEAD".to_string());
+    let before_head_sha = git.head_sha().await.ok();
+    let base_ref = match opts.base_ref {
+        Some(b) if !b.trim().is_empty() => b,
+        _ => git
+            .current_branch()
+            .await
+            .unwrap_or_else(|_| "HEAD".to_string()),
+    };
+    let effective_timeout = opts
+        .ci_budget
+        .as_ref()
+        .map(|b| b.hard_timeout)
+        .unwrap_or(DEFAULT_TIMEOUT);
     let budget = Budget {
         max_tool_calls: budget_calls,
-        timeout: DEFAULT_TIMEOUT,
+        timeout: effective_timeout,
     };
     // Resilience (same spirit as the review pipeline): transient backend
     // errors and empty outputs get up to 3 attempts, later attempts with a
@@ -103,6 +155,12 @@ pub async fn run(req: DevelopRequest<'_>) -> anyhow::Result<DevelopOutcome> {
             budget,
             model: model.to_string(),
             temperature,
+            task_kind: TaskKind::Develop,
+            workspace: Some(workspace.to_path_buf()),
+            base_ref: Some(base_ref.clone()),
+            output_schema: None,
+            session_context: opts.session_context.clone(),
+            ci_budget: opts.ci_budget.clone(),
         };
         let prompt = if attempt == 1 {
             format!(
@@ -125,10 +183,6 @@ pub async fn run(req: DevelopRequest<'_>) -> anyhow::Result<DevelopOutcome> {
                 run_opt = Some(run);
             }
             Err(crate::agent::AgentError::Timeout(budget)) => {
-                // A timeout means the model had its whole budget and did not
-                // finish. Retrying spends the same minutes on the same result
-                // while holding the concurrency group, so this stops here and
-                // says what the task needed.
                 tracing::warn!("develop: agent timed out after {budget:?}; not retrying");
                 return Err(anyhow::anyhow!(
                     "agent timed out after {budget:?} without finishing the task; \
@@ -152,18 +206,46 @@ pub async fn run(req: DevelopRequest<'_>) -> anyhow::Result<DevelopOutcome> {
         }
         (None, None) => unreachable!("loop always sets one of them"),
     };
-    let summary = run.raw_output.trim().to_string();
 
-    let exhausted = last_counter
+    // Spec 22 HEAD immutability guard: external CLIs must never commit or rewrite history.
+    if let Some(before) = &before_head_sha {
+        let after = git.head_sha().await?;
+        if &after != before {
+            return Err(DevelopError::HeadTampered {
+                before: before.clone(),
+                after,
+            }
+            .into());
+        }
+    }
+
+    let summary = run.raw_output.trim().to_string();
+    let active_engine = if run.active_engine.is_empty() {
+        opts.engine.as_str().to_string()
+    } else {
+        run.active_engine.clone()
+    };
+    let active_provider = if run.active_provider.is_empty() {
+        opts.provider.clone()
+    } else {
+        run.active_provider.clone()
+    };
+
+    let counter_exhausted = last_counter
         .as_ref()
         .map(|c| c.call_count() >= budget_calls)
         .unwrap_or(false);
+    let exhausted = run.budget_exhausted || counter_exhausted;
     if !git.has_changes().await? {
         return Ok(DevelopOutcome {
             summary: format!("{summary}\n\n(no workspace changes)"),
             commit: None,
             dry_run,
             budget_exhausted: exhausted,
+            active_engine,
+            active_provider,
+            failover_events: run.failover_events,
+            vendor_session_id: run.vendor_session_id,
         });
     }
     if dry_run {
@@ -173,6 +255,10 @@ pub async fn run(req: DevelopRequest<'_>) -> anyhow::Result<DevelopOutcome> {
             commit: None,
             dry_run: true,
             budget_exhausted: exhausted,
+            active_engine,
+            active_provider,
+            failover_events: run.failover_events,
+            vendor_session_id: run.vendor_session_id,
         });
     }
     git.add_all().await?;
@@ -184,6 +270,10 @@ pub async fn run(req: DevelopRequest<'_>) -> anyhow::Result<DevelopOutcome> {
         commit: sha,
         dry_run,
         budget_exhausted: exhausted,
+        active_engine,
+        active_provider,
+        failover_events: run.failover_events,
+        vendor_session_id: run.vendor_session_id,
     })
 }
 

@@ -275,6 +275,34 @@ events: a place where you actually build the feature, end to end, in the open.
   [`docs/web-ide.md`](docs/web-ide.md).
 - Commit identity and signing: [`docs/web-ide.md`](docs/web-ide.md#commits-identity-and-signing).
 
+## Pluggable Agents, Multi-Provider Routing & Session Continuity
+
+HoverStare supports multiple named `[providers.*]` presets (`openai`, `openai-chat`, `anthropic`, `gemini`, `deepseek`, `kimi`, `openrouter`, `commandcode`, `opencode-go`) in `.github/hoverstare.toml`, three-layer dynamic routing (`--route`/`--with`, `@hoverstare use`, env, TOML), optional external CLI engines (`builtin`, `claude`, `codex`, `agy`) connected through an ephemeral in-process loopback protocol relay (`127.0.0.1:0`), and durable cross-engine sessions (`notebook.jsonl`, `handoff.json`, `wip-round-N.patch`). Official subscription/OAuth channels are planned for Phase 2 (`auth = "api_key"` in Phase 1).
+
+### Named Providers & Dynamic Switching
+
+```toml
+[providers.primary]
+preset = "commandcode"
+api_key_env = "HOVERSTARE_COMMANDCODE_API_KEY"
+
+[providers.backup]
+preset = "opencode-go"
+api_key_env = "HOVERSTARE_OPENCODE_GO_API_KEY"
+
+[routing]
+default = "builtin@primary"
+fallback = ["backup"]
+```
+
+- `@hoverstare providers` / `hoverstare providers`: read-only status table (protocol, model, `ready` / `missing:<ENV>`).
+- `@hoverstare use <engine@profile>` / `use default`: persist thread-level route for subsequent rounds.
+- `@hoverstare --with <engine@profile> ...`: one-shot override for a single comment/queued task.
+
+### External CLI Agents & Session Export
+
+External engines run with `env_clear()`, isolated home/config dirs, loopback relay tokens (real API keys never enter child env), two-stage CI soft/hard `killpg` timeouts, `HEAD` immutability checks, failure WIP patch preservation, and cross-runner portability via `hoverstare session export --scope <scope> --out <file>` / `hoverstare session import --scope <scope> --in <file>`.
+
 ## FAQ
 
 **Reviews/comments fail with permission errors?**

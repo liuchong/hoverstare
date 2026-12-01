@@ -35,6 +35,75 @@ const TOOL_TAGS: &[&str] = &[
 /// Placeholder for a summary that was nothing but markup.
 pub const EMPTY_SUMMARY: &str = "(本轮没有可发布的摘要)";
 
+use std::sync::OnceLock;
+
+use regex::Regex;
+
+/// Redact common credential/secret patterns before persisting to session logs,
+/// WIP patches, or GitHub comments (spec 23).
+pub fn redact_secrets(text: &str) -> String {
+    redact_secrets_with_extra(text, &[])
+}
+
+/// Redact common credential patterns plus explicit dynamic secrets (such as
+/// ephemeral loopback relay tokens).
+pub fn redact_secrets_with_extra(text: &str, extra_secrets: &[&str]) -> String {
+    static PEM_RE: OnceLock<Regex> = OnceLock::new();
+    static BEARER_RE: OnceLock<Regex> = OnceLock::new();
+    static PREFIX_RE: OnceLock<Regex> = OnceLock::new();
+    static ASSIGN_RE: OnceLock<Regex> = OnceLock::new();
+
+    let mut out = text.to_string();
+    for secret in extra_secrets {
+        let trimmed = secret.trim();
+        if trimmed.len() >= 8 {
+            out = out.replace(trimmed, "[REDACTED]");
+        }
+    }
+
+    let pem_re = PEM_RE.get_or_init(|| {
+        Regex::new(
+            r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+        )
+        .expect("valid pem regex")
+    });
+    out = pem_re
+        .replace_all(&out, "[REDACTED_PRIVATE_KEY]")
+        .into_owned();
+
+    let bearer_re = BEARER_RE.get_or_init(|| {
+        Regex::new(r"(?i)(authorization\s*[:=]\s*bearer\s+|bearer\s+)[A-Za-z0-9._\-]{12,}")
+            .expect("valid bearer regex")
+    });
+    out = bearer_re.replace_all(&out, "${1}[REDACTED]").into_owned();
+
+    let prefix_re = PREFIX_RE.get_or_init(|| {
+        Regex::new(r"\b(?:sk-ant-[A-Za-z0-9_\-]{12,}|sk-[A-Za-z0-9_\-]{16,}|oc_sk_[A-Za-z0-9_\-]{12,}|user_[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{16,}|gho_[A-Za-z0-9]{16,}|ghs_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|AIza[0-9A-Za-z_\-]{20,}|hs-relay-[0-9a-fA-F]{16,})\b")
+            .expect("valid token prefix regex")
+    });
+    out = prefix_re.replace_all(&out, "[REDACTED]").into_owned();
+
+    let assign_re = ASSIGN_RE.get_or_init(|| {
+        Regex::new(r"(?i)\b([A-Z0-9_]*(?:API_KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)[A-Z0-9_]*)\s*([:=])\s*([^\s,;'\x22]{8,})")
+            .expect("valid assignment regex")
+    });
+    out = assign_re
+        .replace_all(&out, |caps: &regex::Captures<'_>| {
+            let val = &caps[3];
+            if val.starts_with('[')
+                || val.eq_ignore_ascii_case("true")
+                || val.eq_ignore_ascii_case("false")
+            {
+                caps[0].to_string()
+            } else {
+                format!("{}{}[REDACTED]", &caps[1], &caps[2])
+            }
+        })
+        .into_owned();
+
+    out
+}
+
 /// Strip tool-call markup from model TEXT and tidy the result.
 pub fn model_text(text: &str) -> String {
     let mut out = strip_dsml(text);

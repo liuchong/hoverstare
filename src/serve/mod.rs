@@ -75,8 +75,20 @@ impl ServeConfig {
 }
 
 pub async fn run(port: u16) -> anyhow::Result<()> {
+    run_with_session_dir(port, None).await
+}
+
+pub async fn run_with_session_dir(
+    port: u16,
+    session_dir: Option<std::path::PathBuf>,
+) -> anyhow::Result<()> {
     let serve_cfg = ServeConfig::from_env(port)?;
-    let cfg = Config::load()?;
+    let mut cfg = Config::load()?;
+    if session_dir.is_some() {
+        cfg.runtime.session_dir = session_dir;
+    } else if cfg.runtime.session_dir.is_none() {
+        cfg.runtime.session_dir = Some(crate::session::SessionHub::default_root());
+    }
     let auth = AppAuth::new(serve_cfg.app_id, &serve_cfg.private_key_pem)?;
     let state = Arc::new(AppState {
         cfg,

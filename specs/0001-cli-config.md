@@ -10,12 +10,14 @@
 hoverstare <COMMAND>
 
 Commands:
-  review    审查一个 PR（GitHub Actions 中的主入口）
-  mention   处理一条 @hoverstare 评论（issue_comment 事件入口，M6）
-  develop   处理 issue / PR 开发模式事件（M11-M13）
-  serve     启动自托管 webhook 服务（M8）
-  version   打印版本
-  help      打印帮助信息
+  review     审查一个 PR（GitHub Actions 中的主入口）
+  mention    处理一条 @hoverstare 评论（issue_comment 事件入口，M6）
+  develop    处理 issue / PR 开发模式事件（M11-M13）
+  serve      启动自托管 webhook 服务（M8）
+  rules      检查内建语言规则包（spec 15）
+  providers  列出预配置 Provider Profile 与密钥就绪状态（spec 20）
+  session    导出或导入脱敏会话目录（spec 23）
+  help       打印帮助信息
 ```
 
 ### `hoverstare review`
@@ -146,11 +148,11 @@ CLI flag > 环境变量 > `.github/hoverstare.toml` > 内置默认值
 - `commit_identity` 必须是 `author` / `bot` / `coauthor`；`commit_author` 必须是 `Name <email>`
 - 压缩参数必须满足 `0 < compaction_keep_ratio < compaction_threshold_ratio < 1`；`summary_max_chars >= 200`
 - `ignore` 的 glob 必须可编译
-- `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` 至少一个存在——**仅对会调用模型的命令**
-  （`review` 运行、`mention`、`develop`、`serve`）。只读命令（`help`、`review --preview`）
-  走宽松加载：配置照常解析校验，但缺模型凭据不是配置错误（spec 14 §3）。
-  运行时若仍拿到无凭据的配置（理论上不可达），`RigBackend::from_config` 会返回同一条可读错误，
-  不 panic。
+- `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY` 或有效路由所引用 Profile 的 `api_key_env` 至少对应配置——**仅对会调用模型的命令**
+  （`review` 运行、`mention`、`develop`、`serve`）。只读命令（`help`、`review --preview`、`rules`、`providers`）
+  走宽松加载：配置照常解析校验，但缺模型凭据不是配置错误（spec 14 §3 / spec 20）。
+  运行时若仍拿到无凭据的配置（理论上不可达），`AgentFactory` 会返回同一条可读错误，
+  不 panic。多 Provider Profile、Preset 与三层路由详见 [spec 20](0020-provider-routing.md)。
 
 ## 跳过条件（`review` 满足任一即退出，exit 0）
 

@@ -333,6 +333,7 @@ impl AgentLoop {
             let mut rounds = 0u32;
             let mut empty_replies = 0u32;
             let mut markup_replies = 0u32;
+            let mut soft_nudged = false;
             let max_rounds = self.round_budget(req.budget.max_tool_calls);
             // Signature -> result of the last execution. A model that repeats a
             // call whose result cannot change would otherwise spend the budget
@@ -390,9 +391,24 @@ impl AgentLoop {
                 }
 
                 // The last calls must produce an answer, so no tools are
-                // offered once the tool budget is spent.
+                // offered once the tool budget or soft deadline is spent.
                 rounds += 1;
-                let menu = if executed >= req.budget.max_tool_calls || rounds >= max_rounds {
+                let soft_expired = req
+                    .ci_budget
+                    .as_ref()
+                    .is_some_and(crate::session::CiTimeBudget::past_soft_deadline);
+                if soft_expired && !soft_nudged && !specs.is_empty() {
+                    soft_nudged = true;
+                    items.push(ConversationItem::User {
+                        text: "[note] the CI soft deadline is reached; tools are now disabled. \
+                               Provide your concise final answer immediately."
+                            .to_string(),
+                    });
+                }
+                let menu = if executed >= req.budget.max_tool_calls
+                    || rounds >= max_rounds
+                    || soft_expired
+                {
                     Vec::new()
                 } else {
                     specs.clone()
@@ -460,7 +476,12 @@ impl AgentLoop {
                                 });
                                 continue;
                             }
-                            break Ok((reply.text, trace, usage));
+                            let budget_exhausted = (shared.is_some()
+                                && req.budget.max_tool_calls > 0
+                                && executed >= req.budget.max_tool_calls)
+                                || (rounds >= max_rounds && max_rounds > 1)
+                                || soft_expired;
+                            break Ok((reply.text, trace, usage, budget_exhausted));
                         }
                         if menu.is_empty() {
                             // The budget is spent, so no tool was offered. A
@@ -631,11 +652,19 @@ impl AgentLoop {
                     usage.output_tokens
                 );
             }
-            outcome.map(|(raw_output, tool_trace, usage)| ReviewRun {
-                raw_output,
-                tool_trace,
-                usage,
-            })
+            outcome.map(
+                |(raw_output, tool_trace, usage, budget_exhausted)| ReviewRun {
+                    raw_output,
+                    tool_trace,
+                    usage,
+                    budget_exhausted,
+                    active_engine: "builtin".to_string(),
+                    active_provider: String::new(),
+                    vendor_session_id: None,
+                    vendor_session_dir: None,
+                    failover_events: Vec::new(),
+                },
+            )
         })
     }
 }
@@ -781,6 +810,7 @@ mod tests {
             },
             model: "test-model".to_string(),
             temperature: Some(0.0),
+            ..Default::default()
         }
     }
 

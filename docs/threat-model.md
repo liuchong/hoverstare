@@ -117,9 +117,39 @@
 - **面**：机器人能推分支、发 PR、合并、删分支，且持有 GPG 私钥与 PAT。
 - **对策**：权限系统声明谁能用哪条命令（spec 12）；只允许协作方触发；队列严格串行、
   自触发熔断（spec 11 / M15）；human commit 永不被覆盖；合并需 checks 全绿 + 无冲突 +
-  队列为空；提交身份与签名契约明确 committer 语义（M16）。
-- **残余**：开发模式会执行"受控命令白名单"里的构建/格式化命令，其输出进入上下文；
+  队列为空；提交身份与签名契约明确 committer 语义（M16）；外部 CLI 开发轮执行前
+  后校验 `HEAD` SHA 不可变，禁止外部驱动擅自提交或改写分支历史。
+- **残余**：开发模式可能启用可选命令执行开关（`allow_exec`），其输出进入上下文；
   因此开发模式**不应用于不可信 PR**——它面向维护者自己的仓库。
+
+### 4.8 可拔插外部 CLI 驱动边界（spec 22）
+
+- **面**：外部 CLI（`claude` / `codex` / `agy`）可能继承环境变量中的 GitHub/GPG/LLM 密钥，
+  或者自动发现 PR 工作区中的 `CLAUDE.md`、`AGENTS.md`、`GEMINI.md`、hooks 与 MCP 配置；
+  另外某些驱动（如 `agy`）在禁用 slash commands 的无头模式下仍可能读取工作区说明文件。
+- **对策**：子进程启动必先 `env_clear()`，仅按白名单注入 `PATH`、隔离 `HOME`、`TMPDIR`、
+  `NO_PROXY=127.0.0.1,localhost,::1` 及本地 Relay 一次性临时地址/token；`claude` 与 `codex`
+  启用严格隔离参数屏蔽工作区自动发现与 hooks；对于仍可能读取工作区文档的外部驱动，
+  非同仓 fork PR 审查在 `allow_fork_external_review = false`（默认）时机械禁止使用外部 CLI，
+  强制回退到机器层只读的 `builtin` 引擎；所有子进程绑定独立进程组并执行两段式超时 `killpg`。
+- **残余**：若仓库协作者显式开启 `allow_fork_external_review = true` 或启用 `allow_exec`，
+  需自行承担 fork 代码或本地检查命令进入上下文的风险。
+
+### 4.9 进程内 Loopback Relay 与多 Provider 路由（spec 20 / 21）
+
+- **面**：本地 HTTP 中转端口可能被同机其他进程访问；评论 `--with` / `use` 指令可能尝试切换付费凭据或注入参数。
+- **对策**：Relay 仅绑定 `127.0.0.1:0`，强制校验 32 字节密码学随机一次性 token（`401` 拒绝）；
+  真实上游 LLM API Key 永不进入子进程环境；所有路由切换指令必须先通过 `[permissions]`
+  门禁，且目标仅允许匹配预定义引擎枚举与静态 TOML 中已声明的 profile 键。
+- **残余**：同一主机同用户进程在 OS 层面仍可能通过进程权限边界观测进程，本防御针对的是子进程与不可信输入越权。
+
+### 4.10 统一会话日志、WIP 补丁与跨 Runner 缓存（spec 23）
+
+- **面**：`notebook.jsonl`、`handoff.json`、`artifacts/wip-round-*.patch` 与失败报告评论可能意外记录
+  API Key、Bearer token、PAT 或中转临时 token。
+- **对策**：所有会话目录持久化与外部评论回帖统一经过 `sanitize::redact_secrets` 过滤；
+  `wip` 补丁限定 256 KiB 且排除 `.git/`；`session export/import` 拒绝绝对路径和 `..` 逃逸。
+- **残余**：极罕见的自定义格式密钥若不匹配通用规则，仍需在仓库层开启密钥扫描门禁（spec 17 G5）兜底。
 
 ## 5. 按形态的差异小结
 

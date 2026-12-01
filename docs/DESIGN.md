@@ -57,17 +57,18 @@ GitHub Action 是**最典型的接入形态**，不是唯一的形态：审查�
                                ▼
                  hoverstare (single static binary, musl)
  ┌─────────────────────────────────────────────────────────────────────┐
- │ cli (clap):  review | mention | develop | serve | help              │
+ │ cli (clap):  review | mention | develop | serve | providers | session | help │
  ├─────────────────────────────────────────────────────────────────────┤
- │ orchestrator（审查编排）/ devagent（issue·PR 主线 + 轮次报告）        │
- │ devqueue（任务队列状态机）/ develop（开发轮 → conventional commit）    │
+ │ routing（三层动态路由）/ session（notebook·handoff·WIP 续接）       │
+ │ orchestrator（审查编排）/ devagent（issue·PR 主线 + 失败必回帖）     │
+ │ devqueue（任务队列状态机）/ develop（开发轮 + HEAD 不可变守卫）      │
  ├──────────┬──────────┬──────────────┬────────────────┬──────────────┤
- │ github   │ diff     │ agent        │ report / state │ git          │
- │ REST/GQL │ 解析/锚定 │ 循环/工具/压缩│ 渲染/指纹/resolve│ 分支/commit/push│
+ │ github   │ diff     │ agent        │ protocol/relay │ git          │
+ │ REST/GQL │ 解析/锚定 │ 工厂/循环/驱动│ 四协议+本地中转 │ 分支/commit/push│
  ├──────────┴──────────┴──────────────┴────────────────┴──────────────┤
- │ AgentBackend trait（框架类型不外泄）                                  │
- │  ├─ RigBackend（v1，rig-core；唯一 `use rig::*` 的模块）              │
- │  └─ NativeBackend（后续自研，可替换）                                 │
+ │ AgentFactory / AgentBackend trait（支持按阶段与多 pass 自由混用）    │
+ │  ├─ BuiltinBackend（默认，NativeChatClient 四协议 + AgentLoop）    │
+ │  └─ CliBackend（可选：claude / codex / agy，env_clear + LoopbackRelay）│
  └─────────────────────────────────────────────────────────────────────┘
 ```
 

@@ -375,6 +375,70 @@ impl GitRepo {
     pub async fn fetch(&self, remote: &str, refspec: &str) -> Result<(), GitError> {
         self.run(&["fetch", remote, refspec]).await.map(|_| ())
     }
+
+    /// Return the current `HEAD` commit SHA (spec 22 HEAD immutability guard).
+    pub async fn head_sha(&self) -> Result<String, GitError> {
+        Ok(self.run(&["rev-parse", "HEAD"]).await?.trim().to_string())
+    }
+
+    /// Export uncommitted tracked diff + stat + untracked file list bounded to `max_bytes` (spec 23).
+    pub async fn export_wip_patch(
+        &self,
+        max_bytes: usize,
+    ) -> Result<(String, Vec<String>), GitError> {
+        let tracked = self
+            .run(&["diff", "--name-only", "HEAD"])
+            .await
+            .unwrap_or_default();
+        let untracked = self
+            .run(&["ls-files", "--others", "--exclude-standard"])
+            .await
+            .unwrap_or_default();
+        let mut changed_files = Vec::new();
+        for line in tracked.lines().chain(untracked.lines()) {
+            let path = line.trim();
+            if !path.is_empty() && !changed_files.contains(&path.to_string()) {
+                changed_files.push(path.to_string());
+            }
+        }
+
+        let stat = self
+            .run(&["diff", "HEAD", "--stat"])
+            .await
+            .unwrap_or_default();
+        let diff = self.run(&["diff", "HEAD"]).await.unwrap_or_default();
+
+        let mut raw = String::new();
+        if !changed_files.is_empty() {
+            raw.push_str("# Changed / Untracked Files\n");
+            for f in &changed_files {
+                raw.push_str("#   ");
+                raw.push_str(f);
+                raw.push('\n');
+            }
+            raw.push('\n');
+        }
+        if !stat.trim().is_empty() {
+            raw.push_str(&stat);
+            raw.push('\n');
+        }
+        if !diff.trim().is_empty() {
+            raw.push_str(&diff);
+        }
+
+        let redacted = crate::sanitize::redact_secrets(&raw);
+        let bounded = if redacted.len() > max_bytes {
+            let mut end = max_bytes;
+            while end > 0 && !redacted.is_char_boundary(end) {
+                end -= 1;
+            }
+            format!("{}\n# ...(wip patch truncated)\n", &redacted[..end])
+        } else {
+            redacted
+        };
+
+        Ok((bounded, changed_files))
+    }
 }
 
 /// Never leak tokens embedded in remote URLs into error messages.

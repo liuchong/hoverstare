@@ -256,6 +256,34 @@ HoverStare sait aussi *développer* — les issues et PR deviennent un environne
   ci-dessous), pas une clé LLM manquante.
 - Les grosses tâches sont découpées en rounds budgétés ; le bot se relance tout seul (max 10 rounds par PR). Il ne peut pas lancer de builds ni de tests — les échecs CI sont relayés comme instructions au round suivant.
 
+## Agents enfichables, routage multi-fournisseurs et continuité de session
+
+HoverStare prend en charge dans `.github/hoverstare.toml`, le routage dynamique à trois niveaux, les moteurs CLI externes (`builtin`, `claude`, `codex`, `agy`) via un relais local loopback (`127.0.0.1:0`) et la reprise après incident (`notebook.jsonl`, `handoff.json`, `wip-round-N.patch`). La phase 1 supporte `auth = "api_key"`.
+
+### Fournisseurs nommés et bascule dynamique
+
+```toml
+[providers.primary]
+preset = "commandcode"
+api_key_env = "HOVERSTARE_COMMANDCODE_API_KEY"
+
+[providers.backup]
+preset = "opencode-go"
+api_key_env = "HOVERSTARE_OPENCODE_GO_API_KEY"
+
+[routing]
+default = "builtin@primary"
+fallback = ["backup"]
+```
+
+- `@hoverstare providers` / `hoverstare providers` : état en lecture seule sans aucun secret.
+- `@hoverstare use <engine@profile>` / `use default` : bascule persistante dans le fil.
+- `@hoverstare --with <engine@profile> ...` : surcharge ponctuelle pour une commande.
+
+### Agents CLI externes et export de session
+
+Les CLI externes utilisent `env_clear()`, des répertoires isolés, un jeton éphémère de relais, l'arrêt par groupe de processus `killpg`, la garde `HEAD` et `hoverstare session export|import`.
+
 ## FAQ
 
 **Erreurs de permission à la publication ?**

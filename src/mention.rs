@@ -2,14 +2,22 @@
 
 use std::sync::Arc;
 
+use crate::agent::factory::AgentFactory;
 use crate::agent::tools::ToolShared;
-use crate::agent::{AgentBackend, Budget, ReviewRequest, ToolRegistry};
+use crate::agent::{
+    AgentBackend, Budget, ReviewRequest, SessionRunContext, TaskKind, ToolRegistry,
+};
 use crate::cli::ReviewArgs;
 use crate::config::{Actor, Config, PermissionKey};
 use crate::event::MentionEvent;
 use crate::github::{GitHubClient, Repo, ReviewCommentDetail, ReviewThreadComment};
 use crate::i18n::T;
 use crate::orchestrator::{self, Outcome};
+use crate::routing::{
+    ParsedCommentOverride, RouteInputs, RouteMarker, RouteStage, parse_comment_override,
+    parse_use_target, render_providers_table,
+};
+use crate::session::{CiTimeBudget, NotebookEvent, NotebookEventKind, SessionHub, WorkerIdentity};
 
 /// Sentinel the model answers with to stay silent in a finding thread (spec 09)
 const NO_REPLY: &str = "[no-reply]";
@@ -19,35 +27,60 @@ const NO_REPLY: &str = "[no-reply]";
 const THREAD_TAIL: usize = 20;
 const THREAD_MAX_BYTES: usize = 8 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MentionCommand {
     Review,
     Explain,
     Help,
+    Providers,
+    Use(String),
 }
 
 /// Parse an @hoverstare command from a comment (@hoverstare inside code blocks
 /// is ignored, spec 09)
 pub fn parse_command(body: &str) -> Option<MentionCommand> {
+    parse_command_with_override(body).map(|(cmd, _)| cmd)
+}
+
+/// Parse an `@hoverstare` command together with any leading single-shot route
+/// overrides (`--with <t>`, `--agent <e>`, `--provider <p>`).
+pub fn parse_command_with_override(body: &str) -> Option<(MentionCommand, ParsedCommentOverride)> {
     let stripped = strip_code_blocks(body);
     let at = stripped.find("@hoverstare")?;
     let after = stripped[at + "@hoverstare".len()..].trim_start();
-    let mut first: String = after
+    let parsed_override = parse_comment_override(after);
+    let clean = parsed_override.clean_tail.trim_start();
+
+    let mut tokens = clean.split_whitespace();
+    let first_tok = tokens.next().unwrap_or("");
+    let first_alpha: String = first_tok
         .chars()
         .take_while(|c| c.is_alphabetic())
         .collect::<String>()
         .to_lowercase();
-    if first.is_empty() {
-        // Accept slash aliases such as `@hoverstare /help` (issue #6)
-        first = after.split_whitespace().next().unwrap_or("").to_lowercase();
-    }
-    Some(match first.as_str() {
+    let first = if first_alpha.is_empty() {
+        first_tok.to_lowercase()
+    } else {
+        first_alpha
+    };
+
+    let cmd = match first.as_str() {
         "review" => MentionCommand::Review,
         "explain" => MentionCommand::Explain,
+        "providers" => MentionCommand::Providers,
+        "use" => {
+            let target = tokens.next().unwrap_or("").trim().to_string();
+            if target.is_empty() {
+                MentionCommand::Help
+            } else {
+                MentionCommand::Use(target)
+            }
+        }
         "help" | "/help" => MentionCommand::Help,
         // Unrecognized commands and bare @hoverstare -> help (spec 09)
         _ => MentionCommand::Help,
-    })
+    };
+    Some((cmd, parsed_override))
 }
 
 /// Remove ``` fenced code blocks and `inline code`
@@ -112,12 +145,12 @@ pub async fn run_mention_event(cfg: &Config, ev: &MentionEvent) -> anyhow::Resul
     let repo = Repo::parse(&ev.repo).map_err(|e| anyhow::anyhow!("{e}"))?;
     let gh = GitHubClient::new(cfg.github_token.clone())?;
 
-    let Some(cmd) = parse_command(&ev.body) else {
+    let Some((cmd, one_shot)) = parse_command_with_override(&ev.body) else {
         // No @mention: maybe a finding-thread discussion reply (issue #13)
         return run_thread_discussion(cfg, &gh, &repo, ev).await;
     };
 
-    // Permission: help is always allowed; review/explain use the `review` key (spec 12)
+    // Permission: help is always allowed; review/explain/providers/use use the `review` key (spec 12)
     if cmd != MentionCommand::Help {
         let evaluator = cfg.permissions_evaluator();
         let actor = Actor {
@@ -144,8 +177,10 @@ pub async fn run_mention_event(cfg: &Config, ev: &MentionEvent) -> anyhow::Resul
     let _ = gh.create_reaction(&repo, ev, "rocket").await;
 
     let result = match cmd {
-        MentionCommand::Review => do_review(cfg, &gh, &repo, ev).await,
-        MentionCommand::Explain => do_explain(cfg, &gh, &repo, ev).await,
+        MentionCommand::Review => do_review(cfg, &gh, &repo, ev, &one_shot).await,
+        MentionCommand::Explain => do_explain(cfg, &gh, &repo, ev, &one_shot).await,
+        MentionCommand::Providers => do_providers(cfg, &gh, &repo, ev).await,
+        MentionCommand::Use(target) => do_use(cfg, &gh, &repo, ev, &target).await,
         MentionCommand::Help => do_help(&gh, &repo, ev, cfg).await,
     };
 
@@ -170,19 +205,88 @@ pub async fn run_mention_event(cfg: &Config, ev: &MentionEvent) -> anyhow::Resul
     }
 }
 
-/// `@hoverstare review`: force a full re-review (spec 09)
-async fn do_review(
+async fn latest_thread_marker(
+    gh: &GitHubClient,
+    repo: &Repo,
+    pr_number: u64,
+) -> Option<RouteMarker> {
+    gh.list_issue_comments(repo, pr_number)
+        .await
+        .ok()
+        .and_then(|comments| {
+            RouteMarker::latest_from_bodies(comments.iter().filter_map(|c| c.body.as_deref()))
+        })
+}
+
+async fn do_providers(
     cfg: &Config,
-    _gh: &GitHubClient,
+    gh: &GitHubClient,
     repo: &Repo,
     ev: &MentionEvent,
 ) -> anyhow::Result<String> {
+    let marker = latest_thread_marker(gh, repo, ev.pr_number).await;
+    let body = render_providers_table(cfg, marker.as_ref());
+    gh.create_issue_comment(repo, ev.pr_number, &body).await?;
+    Ok("providers listed".to_string())
+}
+
+async fn do_use(
+    cfg: &Config,
+    gh: &GitHubClient,
+    repo: &Repo,
+    ev: &MentionEvent,
+    target: &str,
+) -> anyhow::Result<String> {
+    let marker = parse_use_target(target, &cfg.providers, &cfg.routing.default)?;
+    let desc = if marker.reset {
+        format!("default (`{}`)", cfg.routing.default)
+    } else {
+        format!("`{target}`")
+    };
+    let body = format!(
+        "已切换本 PR 后续任务默认路由为 {desc}。\n\n{}",
+        marker.render()
+    );
+    gh.create_issue_comment(repo, ev.pr_number, &body).await?;
+    if let Ok(hub) = SessionHub::open(
+        cfg.runtime.session_dir.as_deref(),
+        &format!("pr-{}", ev.pr_number),
+    ) {
+        let _ = hub.record_event(NotebookEvent::new(
+            0,
+            NotebookEventKind::RouteChanged,
+            marker.engine.map(|e| e.as_str()).unwrap_or("default"),
+            marker.provider.as_deref().unwrap_or(&cfg.routing.default),
+            "",
+            format!("PR route updated via @hoverstare use {target}"),
+            serde_json::json!({ "target": target, "reset": marker.reset }),
+        ));
+    }
+    Ok(format!("route switched to {target}"))
+}
+
+/// `@hoverstare review`: force a full re-review (spec 09)
+async fn do_review(
+    cfg: &Config,
+    gh: &GitHubClient,
+    repo: &Repo,
+    ev: &MentionEvent,
+    one_shot: &ParsedCommentOverride,
+) -> anyhow::Result<String> {
+    let thread_marker = latest_thread_marker(gh, repo, ev.pr_number).await;
+    let route_inputs = RouteInputs {
+        one_shot_route: one_shot.route.as_deref(),
+        one_shot_agent: one_shot.agent,
+        one_shot_provider: one_shot.provider.as_deref(),
+        thread_marker: thread_marker.as_ref(),
+        ..Default::default()
+    };
     let args = ReviewArgs {
         pr: Some(ev.pr_number),
         repo: Some(repo.full_name()),
         ..Default::default()
     };
-    match orchestrator::run_review(cfg, &args, true).await? {
+    match orchestrator::run_review_with_route(cfg, &args, true, &route_inputs).await? {
         Outcome::Published {
             inline_comments,
             terminal,
@@ -303,9 +407,17 @@ async fn do_thread_discussion(
     }
     user_prompt.push_str(&format!("\n\n[User reply]\n{}", ev.body));
 
-    let backend = crate::agent::rig_backend::RigBackend::from_config(cfg)?;
+    let thread_marker = latest_thread_marker(gh, repo, ev.pr_number).await;
+    let route_inputs = RouteInputs {
+        thread_marker: thread_marker.as_ref(),
+        ..Default::default()
+    };
+    let built =
+        AgentFactory::build_for_stage(cfg, RouteStage::Explain, &route_inputs, None, 0, false)?;
     let shared: Arc<ToolShared> =
         ToolShared::new(cfg.workspace.clone(), "HEAD", cfg.max_tool_calls / 2);
+    let timeout = std::time::Duration::from_secs(180);
+    let ci_budget = CiTimeBudget::new(timeout, cfg.runtime.mode);
     let req = ReviewRequest {
         system_prompt: format!(
             "You are HoverStare, a code review assistant. A collaborator replied inside the review \
@@ -324,12 +436,18 @@ async fn do_thread_discussion(
         },
         budget: Budget {
             max_tool_calls: cfg.max_tool_calls / 2,
-            timeout: std::time::Duration::from_secs(180),
+            timeout,
         },
-        model: cfg.model.clone(),
+        model: built.route.effective_model,
         temperature: cfg.temp(0.3),
+        task_kind: TaskKind::Discuss,
+        workspace: Some(cfg.workspace.clone()),
+        base_ref: Some("HEAD".to_string()),
+        output_schema: None,
+        session_context: None,
+        ci_budget: Some(ci_budget),
     };
-    let run = backend.review(req).await?;
+    let run = built.backend.review(req).await?;
     let text = run.raw_output.trim();
     if is_no_reply(text) {
         return Ok(None);
@@ -402,6 +520,7 @@ async fn do_explain(
     gh: &GitHubClient,
     repo: &Repo,
     ev: &MentionEvent,
+    one_shot: &ParsedCommentOverride,
 ) -> anyhow::Result<String> {
     // Context: thread reply -> the comment being replied to (finding body +
     // path/diff_hunk); otherwise the body of the most recent hoverstare review
@@ -419,8 +538,82 @@ async fn do_explain(
         (body, None)
     };
 
-    let backend = crate::agent::rig_backend::RigBackend::from_config(cfg)?;
-    let text = explain_with_backend(&backend, cfg, &context, &ev.body).await?;
+    let thread_marker = latest_thread_marker(gh, repo, ev.pr_number).await;
+    let route_inputs = RouteInputs {
+        one_shot_route: one_shot.route.as_deref(),
+        one_shot_agent: one_shot.agent,
+        one_shot_provider: one_shot.provider.as_deref(),
+        thread_marker: thread_marker.as_ref(),
+        ..Default::default()
+    };
+    let built =
+        AgentFactory::build_for_stage(cfg, RouteStage::Explain, &route_inputs, None, 0, false)?;
+    let hub = SessionHub::open(
+        cfg.runtime.session_dir.as_deref(),
+        &format!("pr-{}", ev.pr_number),
+    )
+    .ok();
+    let (session_context, session_round) = if let Some(hub) = &hub {
+        let handoff = hub.load_handoff().unwrap_or_default();
+        let next_round = handoff.next_round();
+        let identity = WorkerIdentity::new(
+            built.route.engine,
+            &built.route.effective_model,
+            "default",
+            built.route.effective_context_tokens,
+            format!("{}#{}", repo.full_name(), ev.pr_number),
+            format!("{}-explain-r{next_round}", built.route.engine.as_str()),
+            hub.notebook_path().display().to_string(),
+            &built.route.primary.profile.name,
+            built.route.primary.profile.protocol,
+            hub.vendor_dir(built.route.engine).display().to_string(),
+            cfg.workspace.display().to_string(),
+        );
+        let round = hub
+            .register_run_start(built.route.engine, &identity, "explain")
+            .unwrap_or(next_round);
+        let packet = hub
+            .build_context_packet(
+                built.route.engine,
+                &identity,
+                built.route.effective_context_tokens,
+            )
+            .unwrap_or_default();
+        (
+            Some(SessionRunContext {
+                scope: hub.scope().to_string(),
+                session_dir: hub.dir().to_path_buf(),
+                vendor_session_dir: hub.vendor_dir(built.route.engine),
+                context_packet_path: hub.context_packet_path(),
+                context_packet: packet,
+                identity,
+                round,
+                previous_failure: handoff.last_failure,
+            }),
+            round,
+        )
+    } else {
+        (None, 1)
+    };
+
+    let text = explain_with_options(
+        built.backend.as_ref(),
+        cfg,
+        &built.route.effective_model,
+        &context,
+        &ev.body,
+        session_context,
+    )
+    .await?;
+    if let Some(hub) = &hub {
+        let _ = hub.record_round_success(
+            session_round,
+            built.route.engine,
+            &built.route.primary.profile.name,
+            "",
+            "explain reply posted",
+        );
+    }
     let body = format!("{}\n\n{text}", T::new(cfg.language).explain_header());
     // With in_reply_to_id the reply stays in the original thread (REST replies
     // endpoint); otherwise fall back to a PR conversation comment (spec 09)
@@ -438,14 +631,27 @@ async fn do_explain(
 }
 
 /// explain core with an injectable backend (for tests)
+#[allow(dead_code)]
 async fn explain_with_backend(
     backend: &dyn AgentBackend,
     cfg: &Config,
     context: &str,
     question: &str,
 ) -> anyhow::Result<String> {
+    explain_with_options(backend, cfg, &cfg.model, context, question, None).await
+}
+
+async fn explain_with_options(
+    backend: &dyn AgentBackend,
+    cfg: &Config,
+    model: &str,
+    context: &str,
+    question: &str,
+    session_context: Option<SessionRunContext>,
+) -> anyhow::Result<String> {
     let shared: Arc<ToolShared> =
         ToolShared::new(cfg.workspace.clone(), "HEAD", cfg.max_tool_calls / 2);
+    let timeout = std::time::Duration::from_secs(180);
     let req = ReviewRequest {
         system_prompt: format!(
             "You are HoverStare, a code review assistant. The user asks you to explain a review finding. \
@@ -461,10 +667,16 @@ async fn explain_with_backend(
         },
         budget: Budget {
             max_tool_calls: cfg.max_tool_calls / 2,
-            timeout: std::time::Duration::from_secs(180),
+            timeout,
         },
-        model: cfg.model.clone(),
+        model: model.to_string(),
         temperature: cfg.temp(0.3),
+        task_kind: TaskKind::Discuss,
+        workspace: Some(cfg.workspace.clone()),
+        base_ref: Some("HEAD".to_string()),
+        output_schema: None,
+        session_context,
+        ci_budget: Some(CiTimeBudget::new(timeout, cfg.runtime.mode)),
     };
     let run = backend.review(req).await?;
     let text = run.raw_output.trim().to_string();

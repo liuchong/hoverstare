@@ -34,6 +34,10 @@ agentic 审查，把高置信度缺陷以行内评论发到 PR 上并跨 commit 
 | [0015-rule-packs.md](0015-rule-packs.md) | 语言规则包：按路径命中的检查要点、注入契约、`rules check` 自检 | M18 |
 | [0016-output-contract.md](0016-output-contract.md) | 输出契约：JSON 与 SARIF 结构化出口 | M19 |
 | [0017-verification-gates.md](0017-verification-gates.md) | 工程门禁：引用 pin、文档结构、依赖审计、覆盖率、密钥扫描 | M20 |
+| [0020-provider-routing.md](0020-provider-routing.md) | 多 Provider 预配置、Preset 与三层路由（`providers` / `use` / `--with`） | — |
+| [0021-protocol-relay.md](0021-protocol-relay.md) | 原生四协议客户端与进程内 Loopback 协议中转 | — |
+| [0022-external-agents.md](0022-external-agents.md) | 可拔插外部 Agent 引擎（`claude` / `codex` / `agy`）与隔离驱动 | — |
+| [0023-session-continuity.md](0023-session-continuity.md) | 统一会话上下文、Identity、CI 感知与失败断点续接 | — |
 | [0019-validation-2026-07-18.md](0019-validation-2026-07-18.md) | 真实环境端到端验证记录 | — |
 
 ## 里程碑计划

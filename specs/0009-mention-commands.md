@@ -23,9 +23,11 @@
 |---|---|
 | `@hoverstare review` | 强制**全量**重审（忽略增量状态），常用于 force-push 或调参后 |
 | `@hoverstare explain` | 在评论所在线程（或回复引用的线程）里，针对该 finding 用一段通俗解释回复：为什么是问题、什么条件下触发、怎么改；回复**留在原线程**（REST replies 端点），不发 PR 会话评论 |
+| `@hoverstare providers` | 只读查询：列出全部已配置 Provider Profile、协议、模型、鉴权状态与当前生效路由，严禁输出密钥（spec 20） |
+| `@hoverstare use <target>` | 持久化切换当前 PR/Issue 后续默认路由（`use default` 恢复默认，spec 20） |
 | `@hoverstare help` / `@hoverstare /help` | 回复统一帮助文本 |
 
-未识别的命令和裸 `@hoverstare` → 回复 help 文本。
+所有命令均可前置或附带单次路由覆盖旗标（`--with <target>` / `--agent <e>` / `--provider <p>`），仅对本次运行生效（spec 20）。未识别的命令和裸 `@hoverstare` → 回复 help 文本。
 
 ## 统一帮助（help 功能，2026-07-20 补充）
 

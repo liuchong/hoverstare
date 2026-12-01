@@ -33,8 +33,40 @@ pub enum Command {
     Serve(ServeArgs),
     /// Inspect the built-in language rule packs (read-only, spec 15 §5)
     Rules(RulesArgs),
+    /// Inspect configured providers and active routing (read-only, no secrets, spec 20)
+    Providers,
+    /// Export or import persistent cross-engine session bundles (spec 23)
+    Session(SessionArgs),
     /// Show help and exit (works without LLM credentials, issue #6)
     Help,
+}
+
+#[derive(Args)]
+pub struct SessionArgs {
+    #[command(subcommand)]
+    pub cmd: SessionCommand,
+}
+
+#[derive(Subcommand)]
+pub enum SessionCommand {
+    /// Export a session scope to a redacted bundle file
+    Export {
+        #[arg(long)]
+        scope: String,
+        #[arg(long)]
+        out: std::path::PathBuf,
+        #[arg(long)]
+        session_dir: Option<std::path::PathBuf>,
+    },
+    /// Import a session bundle into a session scope
+    Import {
+        #[arg(long)]
+        scope: String,
+        #[arg(long = "in")]
+        input: std::path::PathBuf,
+        #[arg(long)]
+        session_dir: Option<std::path::PathBuf>,
+    },
 }
 
 #[derive(Args)]
@@ -90,6 +122,18 @@ pub struct DevelopArgs {
     /// Local mode: merge the PR (PR flow)
     #[arg(long)]
     pub merge: bool,
+
+    /// Override route target (`engine@provider`, `engine`, or `provider`)
+    #[arg(long)]
+    pub route: Option<String>,
+
+    /// Override agent engine (`builtin`, `claude`, `codex`, `agy`)
+    #[arg(long)]
+    pub agent: Option<String>,
+
+    /// Override named provider profile
+    #[arg(long)]
+    pub provider: Option<String>,
 }
 
 #[derive(Args)]
@@ -97,6 +141,10 @@ pub struct ServeArgs {
     /// Listen port (can also be overridden by the PORT env var)
     #[arg(long)]
     pub port: Option<u16>,
+
+    /// Persistent session root directory for webhook jobs
+    #[arg(long)]
+    pub session_dir: Option<std::path::PathBuf>,
 }
 
 #[derive(Args)]
@@ -127,6 +175,18 @@ pub struct ReviewArgs {
     /// stdout (spec 16 §5).
     #[arg(long)]
     pub output: Option<String>,
+
+    /// Override route target (`engine@provider`, `engine`, or `provider`)
+    #[arg(long)]
+    pub route: Option<String>,
+
+    /// Override agent engine (`builtin`, `claude`, `codex`, `agy`)
+    #[arg(long)]
+    pub agent: Option<String>,
+
+    /// Override named provider profile
+    #[arg(long)]
+    pub provider: Option<String>,
 }
 
 impl Default for ReviewArgs {
@@ -139,6 +199,9 @@ impl Default for ReviewArgs {
             preview: false,
             format: crate::output::OutputFormat::Human,
             output: None,
+            route: None,
+            agent: None,
+            provider: None,
         }
     }
 }
@@ -196,6 +259,8 @@ pub async fn run() {
         Command::Develop(develop_args) => run_develop(develop_args).await,
         Command::Serve(serve_args) => run_serve(serve_args).await,
         Command::Rules(rules) => run_rules(rules),
+        Command::Providers => run_providers(),
+        Command::Session(session_args) => run_session(session_args),
         Command::Help => run_help(),
     };
     std::process::exit(code);
@@ -290,6 +355,92 @@ fn lexical_normalize(path: &std::path::Path) -> std::path::PathBuf {
     out
 }
 
+fn run_providers() -> i32 {
+    let cfg = match config::Config::load_read_only() {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!("config error: {e:#}");
+            return 1;
+        }
+    };
+    println!("{}", crate::routing::render_providers_table(&cfg, None));
+    0
+}
+
+fn run_session(args: SessionArgs) -> i32 {
+    match args.cmd {
+        SessionCommand::Export {
+            scope,
+            out,
+            session_dir,
+        } => match crate::session::SessionHub::open(session_dir.as_deref(), &scope)
+            .and_then(|hub| hub.export_to(&out))
+        {
+            Ok(()) => {
+                tracing::info!("exported session `{scope}` to {}", out.display());
+                0
+            }
+            Err(e) => {
+                tracing::error!("session export failed: {e:#}");
+                1
+            }
+        },
+        SessionCommand::Import {
+            scope,
+            input,
+            session_dir,
+        } => {
+            match crate::session::SessionHub::import_from(session_dir.as_deref(), &scope, &input) {
+                Ok(_) => {
+                    tracing::info!("imported session `{scope}` from {}", input.display());
+                    0
+                }
+                Err(e) => {
+                    tracing::error!("session import failed: {e:#}");
+                    1
+                }
+            }
+        }
+    }
+}
+
+fn apply_cli_route(
+    cfg: &mut config::Config,
+    route: &Option<String>,
+    agent: &Option<String>,
+    provider: &Option<String>,
+) -> Result<(), i32> {
+    if let Some(raw_agent) = agent.as_deref() {
+        let Some(parsed) = crate::routing::EngineKind::parse(raw_agent) else {
+            tracing::error!("config error: unknown --agent engine {raw_agent:?}");
+            return Err(1);
+        };
+        cfg.cli_agent = Some(parsed);
+    }
+    if let Some(r) = route.as_ref().filter(|s| !s.trim().is_empty()) {
+        cfg.cli_route = Some(r.clone());
+    }
+    if let Some(p) = provider.as_ref().filter(|s| !s.trim().is_empty()) {
+        cfg.cli_provider = Some(p.clone());
+    }
+    if cfg.context_tokens.is_none()
+        && let Ok(resolved) = crate::routing::resolve_route(
+            cfg,
+            crate::routing::RouteStage::Review,
+            &crate::routing::RouteInputs {
+                cli_route: cfg.cli_route.as_deref(),
+                cli_agent: cfg.cli_agent,
+                cli_provider: cfg.cli_provider.as_deref(),
+                ..Default::default()
+            },
+        )
+        && let Some(tokens) = resolved.effective_context_tokens
+    {
+        cfg.max_diff_kb = cfg.effective_max_diff_kb(Some(tokens));
+    }
+    Ok(())
+}
+
 fn run_help() -> i32 {
     let lang = i18n::Lang::resolve(std::env::var("HOVERSTARE_LANGUAGE").ok().as_deref(), None);
     println!("{}", i18n::T::new(lang).help_text());
@@ -300,7 +451,7 @@ async fn run_review(args: ReviewArgs) -> i32 {
     // A preview never calls the model, so it loads config without requiring
     // model credentials (spec 14 §3): "what would be reviewed" must be askable
     // in an environment that has no key yet.
-    let cfg = match if args.preview {
+    let mut cfg = match if args.preview {
         config::Config::load_read_only()
     } else {
         config::Config::load()
@@ -311,6 +462,9 @@ async fn run_review(args: ReviewArgs) -> i32 {
             return 1;
         }
     };
+    if let Err(code) = apply_cli_route(&mut cfg, &args.route, &args.agent, &args.provider) {
+        return code;
+    }
     if args.preview {
         return match orchestrator::preview(
             &cfg,
@@ -342,41 +496,117 @@ async fn run_review(args: ReviewArgs) -> i32 {
 }
 
 async fn run_develop(args: DevelopArgs) -> i32 {
-    let cfg = match load_config() {
+    let mut cfg = match load_config() {
         Ok(c) => c,
         Err(code) => return code,
     };
+    if let Err(code) = apply_cli_route(&mut cfg, &args.route, &args.agent, &args.provider) {
+        return code;
+    }
     // M11 local mode: run a task in the current workspace, no GitHub events.
     if let Some(task) = args.task {
-        let backend = match crate::agent::rig_backend::RigBackend::from_config(&cfg) {
-            Ok(backend) => backend,
+        let built = match crate::agent::factory::AgentFactory::build_for_stage(
+            &cfg,
+            crate::routing::RouteStage::Develop,
+            &crate::routing::RouteInputs::default(),
+            None,
+            0,
+            false,
+        ) {
+            Ok(b) => b,
             Err(e) => {
-                // Unreachable through `load_config` (it already requires
-                // credentials), but a configuration question never panics.
                 tracing::error!("{e:#}");
                 return 1;
             }
         };
+        let timeout = std::time::Duration::from_secs(
+            cfg.timeout_secs.max(develop::DEFAULT_TIMEOUT.as_secs()),
+        );
+        let ci_budget = crate::session::CiTimeBudget::new(timeout, cfg.runtime.mode);
+        let hub =
+            crate::session::SessionHub::open(cfg.runtime.session_dir.as_deref(), "local-dev").ok();
+        let (session_context, session_round) = if let Some(h) = &hub {
+            let handoff = h.load_handoff().unwrap_or_default();
+            let next_round = handoff.next_round();
+            let identity = crate::session::WorkerIdentity::new(
+                built.route.engine,
+                &built.route.effective_model,
+                "default",
+                built.route.effective_context_tokens,
+                "local-dev",
+                format!("{}-local-r{next_round}", built.route.engine.as_str()),
+                h.notebook_path().display().to_string(),
+                &built.route.primary.profile.name,
+                built.route.primary.profile.protocol,
+                h.vendor_dir(built.route.engine).display().to_string(),
+                cfg.workspace.display().to_string(),
+            );
+            let round = h
+                .register_run_start(built.route.engine, &identity, "local-develop")
+                .unwrap_or(next_round);
+            let packet = h
+                .build_context_packet(
+                    built.route.engine,
+                    &identity,
+                    built.route.effective_context_tokens,
+                )
+                .unwrap_or_default();
+            (
+                Some(crate::agent::SessionRunContext {
+                    scope: h.scope().to_string(),
+                    session_dir: h.dir().to_path_buf(),
+                    vendor_session_dir: h.vendor_dir(built.route.engine),
+                    context_packet_path: h.context_packet_path(),
+                    context_packet: packet,
+                    identity,
+                    round,
+                    previous_failure: handoff.last_failure,
+                }),
+                round,
+            )
+        } else {
+            (None, 1)
+        };
         let budget = cfg.max_tool_calls.max(develop::DEFAULT_BUDGET_CALLS);
-        return match develop::run(develop::DevelopRequest {
-            workspace: &cfg.workspace,
-            task: &task,
-            commit_hint: &task,
-            dry_run: args.dry_run,
-            backend: &backend,
-            model: &cfg.model,
-            temperature: cfg.temp(0.0),
-            budget_calls: budget,
-            // Local `--task` mode has no trigger: fall back to the bot identity.
-            commit_identity: crate::git::resolve_commit_identity(
-                cfg.commit_identity,
-                None,
-                cfg.commit_author.as_deref(),
-            ),
-        })
+        let engine = built.route.engine;
+        let provider = built.route.primary.profile.name.clone();
+        return match develop::run_with_options(
+            develop::DevelopRequest {
+                workspace: &cfg.workspace,
+                task: &task,
+                commit_hint: &task,
+                dry_run: args.dry_run,
+                backend: built.backend.as_ref(),
+                model: &built.route.effective_model,
+                temperature: cfg.temp(0.0),
+                budget_calls: budget,
+                // Local `--task` mode has no trigger: fall back to the bot identity.
+                commit_identity: crate::git::resolve_commit_identity(
+                    cfg.commit_identity,
+                    None,
+                    cfg.commit_author.as_deref(),
+                ),
+            },
+            develop::DevelopRunOptions {
+                base_ref: None,
+                ci_budget: Some(ci_budget),
+                session_context,
+                engine,
+                provider: provider.clone(),
+            },
+        )
         .await
         {
             Ok(outcome) => {
+                if let Some(h) = &hub {
+                    let _ = h.record_round_success(
+                        session_round,
+                        engine,
+                        &outcome.active_provider,
+                        outcome.vendor_session_id.as_deref().unwrap_or(""),
+                        "local develop completed",
+                    );
+                }
                 println!("{}", outcome.summary);
                 if let Some(sha) = outcome.commit {
                     tracing::info!("✅ committed: {}", &sha[..sha.len().min(10)]);
@@ -384,6 +614,22 @@ async fn run_develop(args: DevelopArgs) -> i32 {
                 0
             }
             Err(e) => {
+                if let Some(h) = &hub {
+                    let _ = h.record_round_failure(&crate::session::FailureRecord {
+                        round: session_round,
+                        kind: crate::session::FailureKind::Internal,
+                        engine,
+                        provider,
+                        summary: format!("{e:#}"),
+                        raw_error: format!("{e:#}"),
+                        changed_files: Vec::new(),
+                        wip_patch_path: None,
+                        avoid_repeating: vec![
+                            "Inspect artifacts/last-error.txt before retrying.".to_string(),
+                        ],
+                        suggested_restart: "hoverstare develop --task ...".to_string(),
+                    });
+                }
                 tracing::error!("develop failed: {e:#}");
                 1
             }
@@ -481,7 +727,7 @@ async fn run_serve(args: ServeArgs) -> i32 {
         .and_then(|v| v.parse().ok())
         .or(args.port)
         .unwrap_or(8080);
-    match crate::serve::run(port).await {
+    match crate::serve::run_with_session_dir(port, args.session_dir).await {
         Ok(()) => 0,
         Err(e) => {
             tracing::error!("serve failed to start: {e:#}");

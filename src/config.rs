@@ -3,6 +3,7 @@
 //! Merge precedence: CLI flag > environment variable > `.github/hoverstare.toml` > built-in defaults.
 //! CLI flags currently only override PR/repo targeting (see cli.rs) and do not enter Config.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, bail};
@@ -12,6 +13,69 @@ use secrecy::SecretString;
 use serde::Deserialize;
 
 use crate::agent::{ReasoningEffort, ReasoningOptions, ThinkingMode};
+use crate::provider::{ProviderCatalog, ProviderProfileToml};
+use crate::routing::{EngineKind, RoutingConfig, RoutingConfigToml};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RuntimeMode {
+    #[default]
+    Auto,
+    Ci,
+    Local,
+}
+
+impl RuntimeMode {
+    pub fn is_ci(self) -> bool {
+        match self {
+            Self::Ci => true,
+            Self::Local => false,
+            Self::Auto => std::env::var("GITHUB_ACTIONS").is_ok_and(|v| !v.is_empty()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RuntimeConfig {
+    pub mode: RuntimeMode,
+    pub session_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentsConfig {
+    pub claude_bin: String,
+    pub codex_bin: String,
+    pub agy_bin: String,
+    pub agy_model: Option<String>,
+    pub allow_exec: bool,
+    pub allow_fork_external_review: bool,
+}
+
+impl Default for AgentsConfig {
+    fn default() -> Self {
+        Self {
+            claude_bin: "claude".to_string(),
+            codex_bin: "codex".to_string(),
+            agy_bin: "agy".to_string(),
+            agy_model: None,
+            allow_exec: false,
+            allow_fork_external_review: false,
+        }
+    }
+}
+
+impl AgentsConfig {
+    pub fn binary_for(&self, engine: EngineKind) -> Option<&str> {
+        match engine {
+            EngineKind::Builtin => None,
+            EngineKind::Claude => Some(self.claude_bin.as_str()),
+            EngineKind::Codex => Some(self.codex_bin.as_str()),
+            EngineKind::Agy => Some(self.agy_bin.as_str()),
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -75,6 +139,18 @@ pub struct Config {
     /// Model credentials. `None` only for read-only commands (spec 14 §3); a run
     /// still fails fast when they are missing (spec 01).
     pub llm: Option<LlmCredentials>,
+    /// Named provider profiles (spec 20).
+    pub providers: ProviderCatalog,
+    /// Multi-provider & multi-engine routing configuration (spec 20).
+    pub routing: RoutingConfig,
+    /// External CLI agent binary paths and execution gates (spec 22).
+    pub agents: AgentsConfig,
+    /// Runtime environment mode & session directory root (spec 23).
+    pub runtime: RuntimeConfig,
+    /// Optional CLI-level route overrides (--route / --agent / --provider).
+    pub cli_route: Option<String>,
+    pub cli_agent: Option<EngineKind>,
+    pub cli_provider: Option<String>,
     /// M3 (tool sandbox root)
     pub workspace: PathBuf,
     /// M14 (fine-grained permissions, spec 12)
@@ -509,6 +585,10 @@ struct TomlConfig {
     commit_identity: Option<String>,
     commit_author: Option<String>,
     permissions: Option<Permissions>,
+    providers: BTreeMap<String, ProviderProfileToml>,
+    routing: Option<RoutingConfigToml>,
+    agents: Option<AgentsConfig>,
+    runtime: Option<RuntimeConfig>,
 }
 
 /// Rough bytes-per-token estimate for diff text (code is ASCII-heavy).
@@ -559,20 +639,35 @@ impl Config {
         Self::load_with(false)
     }
 
+    pub fn load_from_workspace(workspace: &Path, require_llm: bool) -> anyhow::Result<Config> {
+        let toml = Self::load_toml(workspace)?;
+        Self::merge(toml, workspace.to_path_buf(), require_llm)
+    }
+
     fn load_with(require_llm: bool) -> anyhow::Result<Config> {
         let workspace = std::env::var("GITHUB_WORKSPACE")
             .map(PathBuf::from)
             .unwrap_or_else(|_| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-        let toml = Self::load_toml(&workspace)?;
-        Self::merge(toml, workspace, require_llm)
+        Self::load_from_workspace(&workspace, require_llm)
     }
 
     /// Single source for "this command needed a model but no credentials were
-    /// configured" (used by the loader and by `RigBackend::from_config`).
+    /// configured" (used by the loader and by `AgentFactory` / routing).
     pub(crate) fn missing_llm_credentials_error() -> anyhow::Error {
         anyhow::anyhow!(
-            "missing LLM credentials: set OPENAI_API_KEY (optionally with OPENAI_BASE_URL) or ANTHROPIC_API_KEY"
+            "missing LLM credentials: configure [providers.*] or set OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY"
         )
+    }
+
+    /// Re-clamp `max_diff_kb` against a newly resolved provider context window (spec 20).
+    pub fn effective_max_diff_kb(&self, window: Option<u64>) -> usize {
+        match window.or(self.context_tokens) {
+            Some(tokens) => {
+                let cap_kb = (tokens as usize * BYTES_PER_TOKEN / DIFF_CONTEXT_DIVISOR) / 1024;
+                self.max_diff_kb.min(cap_kb.max(1))
+            }
+            None => self.max_diff_kb,
+        }
     }
 
     fn load_toml(workspace: &Path) -> anyhow::Result<TomlConfig> {
@@ -722,7 +817,33 @@ impl Config {
         }
         let ignore = builder.build()?;
 
-        // LLM credentials: OPENAI_API_KEY takes precedence (OpenAI-compatible path, incl. Kimi Code endpoints)
+        // Named provider profiles & routing (spec 20): fall back to legacy env synthesis when unset.
+        let mut providers = ProviderCatalog::build(
+            t.providers,
+            &model,
+            &reformat_model,
+            context_tokens,
+            t.set_temperature.unwrap_or(true),
+            reasoning,
+        )?;
+        let routing = RoutingConfig::from_toml(t.routing.unwrap_or_default(), &providers)?;
+        if providers.is_empty()
+            && let Some(synthesized) = ProviderCatalog::synthesize_from_env(
+                |k| std::env::var(k).ok(),
+                &model,
+                &reformat_model,
+                context_tokens,
+                t.set_temperature.unwrap_or(true),
+                reasoning,
+            )
+        {
+            providers = synthesized;
+        }
+        let agents = t.agents.unwrap_or_default();
+        let runtime = t.runtime.unwrap_or_default();
+
+        // LLM credentials: keep LlmCredentials populated for legacy callers, and validate
+        // active route credentials when `require_llm` is true.
         let llm = match (
             std::env::var("OPENAI_API_KEY"),
             std::env::var("ANTHROPIC_API_KEY"),
@@ -739,8 +860,6 @@ impl Config {
                 key: SecretString::from(key),
                 base_url: std::env::var("ANTHROPIC_BASE_URL").ok(),
             }),
-            _ if require_llm => return Err(Self::missing_llm_credentials_error()),
-            // Read-only commands may run without a model at all.
             _ => None,
         };
 
@@ -773,7 +892,7 @@ impl Config {
         }
         permissions.validate()?;
 
-        Ok(Config {
+        let mut cfg = Config {
             model,
             reformat_model,
             passes,
@@ -807,9 +926,64 @@ impl Config {
             github_token,
             gh_pat,
             llm,
+            providers,
+            routing,
+            agents,
+            runtime,
+            cli_route: None,
+            cli_agent: None,
+            cli_provider: None,
             workspace,
             permissions,
-        })
+        };
+
+        if cfg.context_tokens.is_none() {
+            let env_route = std::env::var("HOVERSTARE_ROUTE").ok();
+            let env_provider = std::env::var("HOVERSTARE_PROVIDER").ok();
+            let default_profile_name = env_provider
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    env_route
+                        .as_deref()
+                        .and_then(|r| r.split_once('@').map(|(_, p)| p).or(Some(r)))
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .unwrap_or(&cfg.routing.default);
+            if let Some(p) = cfg.providers.get(default_profile_name)
+                && let Some(tokens) = p.context_tokens
+            {
+                cfg.max_diff_kb = cfg.effective_max_diff_kb(Some(tokens));
+            }
+        }
+
+        if require_llm {
+            if cfg.providers.is_empty() {
+                return Err(Self::missing_llm_credentials_error());
+            }
+            let env_route = std::env::var("HOVERSTARE_ROUTE").ok();
+            let env_agent = std::env::var("HOVERSTARE_AGENT")
+                .ok()
+                .and_then(|s| EngineKind::parse(&s));
+            let env_provider = std::env::var("HOVERSTARE_PROVIDER").ok();
+            let inputs = crate::routing::RouteInputs {
+                env_route: env_route.as_deref(),
+                env_agent,
+                env_provider: env_provider.as_deref(),
+                ..Default::default()
+            };
+            let review_res =
+                crate::routing::resolve_route(&cfg, crate::routing::RouteStage::Review, &inputs);
+            let dev_res =
+                crate::routing::resolve_route(&cfg, crate::routing::RouteStage::Develop, &inputs);
+            if let Err(e) = review_res
+                && let Err(e2) = dev_res
+            {
+                return Err(anyhow::anyhow!("{e} ({e2})"));
+            }
+        }
+
+        Ok(cfg)
     }
 }
 
@@ -1147,5 +1321,21 @@ review = ["@/team"]"#,
             },
         ));
         assert!(!miss);
+    }
+
+    #[test]
+    fn effective_max_diff_kb_and_missing_credentials_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::load_from_workspace(dir.path(), false).unwrap();
+        assert_eq!(cfg.effective_max_diff_kb(Some(32_000)), 62);
+        assert_eq!(cfg.effective_max_diff_kb(None), cfg.max_diff_kb);
+        let msg = Config::missing_llm_credentials_error().to_string();
+        assert!(msg.contains("OPENAI_API_KEY"));
+        assert!(
+            Config::load_from_workspace(dir.path(), true).is_err()
+                || std::env::var("OPENAI_API_KEY").is_ok()
+                || std::env::var("ANTHROPIC_API_KEY").is_ok()
+                || std::env::var("GEMINI_API_KEY").is_ok()
+        );
     }
 }

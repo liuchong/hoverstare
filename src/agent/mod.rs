@@ -1,21 +1,55 @@
-//! Agent backend abstraction (spec 04)
+//! Agent backend abstraction (spec 04, spec 22).
 //!
-//! `AgentBackend` is the framework switch point: v1 is implemented by
-//! `rig_backend::RigBackend`, and can later be replaced by a self-built
-//! NativeBackend. The trait and its request/response types contain no
-//! framework types.
+//! `AgentBackend` is implemented by [`native_client::BuiltinBackend`] (wrapping
+//! [`agent_loop::AgentLoop`] and [`native_client::NativeChatClient`]) as well as
+//! [`cli_backend::CliBackend`] for pluggable external CLI agents.
 //!
-//! Since spec 13 the multi-turn loop itself is owned by this crate
-//! (`agent_loop`) and a provider is reached through [`ChatClient`]: compaction
-//! has to replace conversation history, and history has to be ours for that.
+//! The multi-turn loop is owned by this crate (`agent_loop`), talking directly
+//! to all four native protocols via [`crate::protocol::ProtocolClient`].
 
 pub mod agent_loop;
+pub mod cli_backend;
 pub mod compaction;
-pub mod rig_backend;
+pub mod drivers;
+pub mod factory;
+pub mod native_client;
 pub mod tools;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TaskKind {
+    #[default]
+    Review,
+    Discuss,
+    Develop,
+    Reformat,
+}
+
+impl TaskKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Review => "review",
+            Self::Discuss => "discuss",
+            Self::Develop => "develop",
+            Self::Reformat => "reformat",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionRunContext {
+    pub scope: String,
+    pub session_dir: PathBuf,
+    pub vendor_session_dir: PathBuf,
+    pub context_packet_path: PathBuf,
+    pub context_packet: String,
+    pub identity: crate::session::WorkerIdentity,
+    pub round: u32,
+    pub previous_failure: Option<crate::session::FailureCheckpoint>,
+}
 
 /// Which tool set the model gets (spec 11 §4).
 /// Review is ALWAYS ReadOnly; only the develop loop uses ReadWrite.
@@ -33,7 +67,7 @@ pub struct ToolRegistry {
     pub profile: ToolProfile,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Default)]
 pub struct ReviewRequest {
     /// System prompt: role + JSON contract + safety constraints
     pub system_prompt: String,
@@ -43,13 +77,28 @@ pub struct ReviewRequest {
     pub budget: Budget,
     pub model: String,
     pub temperature: Option<f64>,
+    pub task_kind: TaskKind,
+    pub workspace: Option<PathBuf>,
+    pub base_ref: Option<String>,
+    pub output_schema: Option<serde_json::Value>,
+    pub session_context: Option<SessionRunContext>,
+    pub ci_budget: Option<crate::session::CiTimeBudget>,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct Budget {
-    /// Tool-call budget for the agentic loop (also bounds rig's max turns)
+    /// Tool-call budget for the agentic loop
     pub max_tool_calls: u32,
     pub timeout: Duration,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self {
+            max_tool_calls: 0,
+            timeout: Duration::from_secs(120),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -58,9 +107,20 @@ pub struct ReviewRun {
     pub raw_output: String,
     /// Tool-call trace (for debugging/replay tests)
     pub tool_trace: Vec<ToolCallRecord>,
-    /// Enabled in M7 (cost accounting)
-    #[allow(dead_code)]
+    /// Usage metrics accumulated across calls
     pub usage: Usage,
+    /// Whether execution terminated due to exhausting tool/round/time budget.
+    pub budget_exhausted: bool,
+    /// Engine that produced this run (`builtin`, `claude`, `codex`, `agy`).
+    pub active_engine: String,
+    /// Provider profile name that actually served this run (reflecting any failover).
+    pub active_provider: String,
+    /// Native vendor session identifier if one was created (never passed across engines).
+    pub vendor_session_id: Option<String>,
+    /// Isolated vendor artifact/session directory under `<session_root>/<scope>/vendors/<engine>/`.
+    pub vendor_session_dir: Option<PathBuf>,
+    /// Pre-first-byte failovers observed during this run (for notebook logging).
+    pub failover_events: Vec<crate::relay::FailoverEvent>,
 }
 
 #[derive(Debug, Clone)]
@@ -71,7 +131,7 @@ pub struct ToolCallRecord {
     pub result_bytes: usize,
 }
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)] // M7 (cost accounting)
 pub struct Usage {
     pub input_tokens: u64,
