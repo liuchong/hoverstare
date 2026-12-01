@@ -1,5 +1,6 @@
 //! OpenCode external CLI driver (`openai-chat` protocol via LoopbackRelay) (spec 22).
 
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -14,6 +15,51 @@ use crate::routing::EngineKind;
 use crate::sanitize::redact_secrets;
 
 pub struct OpencodeDriver;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct OpencodeRunFlags {
+    standalone: bool,
+    archived: bool,
+    pure: bool,
+}
+
+impl OpencodeRunFlags {
+    fn from_help(help_text: &str) -> Self {
+        Self {
+            standalone: help_text.contains("--standalone"),
+            archived: help_text.contains("--archived"),
+            pure: help_text.contains("--pure"),
+        }
+    }
+}
+
+fn probe_opencode_run_flags(binary: &str, runtime_dir: &std::path::Path) -> OpencodeRunFlags {
+    let mut cmd = Command::new(binary);
+    cmd.args(["run", "--help"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env_clear()
+        .env(
+            "PATH",
+            std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".to_string()),
+        )
+        .env("HOME", runtime_dir)
+        .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
+        .env("OPENCODE_DISABLE_MODELS_FETCH", "1");
+    let Ok(out) = cmd.output() else {
+        return OpencodeRunFlags::default();
+    };
+    if !out.status.success() {
+        return OpencodeRunFlags::default();
+    }
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    OpencodeRunFlags::from_help(&combined)
+}
 
 impl CliDriver for OpencodeDriver {
     fn engine(&self) -> EngineKind {
@@ -41,46 +87,50 @@ impl CliDriver for OpencodeDriver {
             TaskKind::Review | TaskKind::Discuss | TaskKind::Reformat
         );
 
-        let mut permissions = vec![
-            json!({"action": "read", "resource": "*", "effect": "allow"}),
-            json!({"action": "grep", "resource": "*", "effect": "allow"}),
-            json!({"action": "glob", "resource": "*", "effect": "allow"}),
-            json!({"action": "list", "resource": "*", "effect": "allow"}),
-            json!({"action": "webfetch", "resource": "*", "effect": "deny"}),
-            json!({"action": "websearch", "resource": "*", "effect": "deny"}),
-            json!({"action": "external_directory", "resource": "*", "effect": "deny"}),
-        ];
-
-        if is_read_only {
-            permissions.extend([
-                json!({"action": "edit", "resource": "*", "effect": "deny"}),
-                json!({"action": "write", "resource": "*", "effect": "deny"}),
-                json!({"action": "patch", "resource": "*", "effect": "deny"}),
-                json!({"action": "bash", "resource": "*", "effect": "deny"}),
-                json!({"action": "shell", "resource": "*", "effect": "deny"}),
-            ]);
+        let permission = if is_read_only {
+            json!({
+                "read": "allow",
+                "grep": "allow",
+                "glob": "allow",
+                "list": "allow",
+                "webfetch": "deny",
+                "websearch": "deny",
+                "external_directory": "deny",
+                "edit": "deny",
+                "bash": "deny"
+            })
+        } else if ctx.allow_exec {
+            json!({
+                "read": "allow",
+                "grep": "allow",
+                "glob": "allow",
+                "list": "allow",
+                "webfetch": "deny",
+                "websearch": "deny",
+                "external_directory": "deny",
+                "edit": "allow",
+                "bash": {
+                    "*": "allow",
+                    "git commit*": "deny",
+                    "git push*": "deny",
+                    "git reset*": "deny",
+                    "git rebase*": "deny",
+                    "git checkout*": "deny"
+                }
+            })
         } else {
-            permissions.extend([
-                json!({"action": "edit", "resource": "*", "effect": "allow"}),
-                json!({"action": "write", "resource": "*", "effect": "allow"}),
-                json!({"action": "patch", "resource": "*", "effect": "allow"}),
-            ]);
-            if ctx.allow_exec {
-                permissions.extend([
-                    json!({"action": "bash", "resource": "*", "effect": "allow"}),
-                    json!({"action": "bash", "resource": "git commit*", "effect": "deny"}),
-                    json!({"action": "bash", "resource": "git push*", "effect": "deny"}),
-                    json!({"action": "bash", "resource": "git reset*", "effect": "deny"}),
-                    json!({"action": "bash", "resource": "git rebase*", "effect": "deny"}),
-                    json!({"action": "bash", "resource": "git checkout*", "effect": "deny"}),
-                ]);
-            } else {
-                permissions.extend([
-                    json!({"action": "bash", "resource": "*", "effect": "deny"}),
-                    json!({"action": "shell", "resource": "*", "effect": "deny"}),
-                ]);
-            }
-        }
+            json!({
+                "read": "allow",
+                "grep": "allow",
+                "glob": "allow",
+                "list": "allow",
+                "webfetch": "deny",
+                "websearch": "deny",
+                "external_directory": "deny",
+                "edit": "allow",
+                "bash": "deny"
+            })
+        };
 
         let relay_v1 = format!("{}/v1", ctx.relay_base_url.trim_end_matches('/'));
         let opencode_cfg = json!({
@@ -101,27 +151,38 @@ impl CliDriver for OpencodeDriver {
                 }
             },
             "model": "hoverstare/hoverstare-model",
-            "permissions": permissions
+            "permission": permission
         });
         let cfg_path = config_dir.join("opencode.json");
         std::fs::write(&cfg_path, opencode_cfg.to_string()).map_err(|e| {
             AgentError::Backend(format!("failed to write isolated opencode.json: {e}"))
         })?;
 
+        let flags = probe_opencode_run_flags(&ctx.binary, ctx.runtime_dir);
         let mut args = vec![
             "run".to_string(),
-            "--standalone".to_string(),
             "--format".to_string(),
             "json".to_string(),
-            "--archived".to_string(),
             "-m".to_string(),
             "hoverstare/hoverstare-model".to_string(),
         ];
+        if flags.standalone {
+            args.push("--standalone".to_string());
+        }
+        if flags.archived {
+            args.push("--archived".to_string());
+        }
+        if flags.pure {
+            args.push("--pure".to_string());
+        }
         if !is_read_only {
             args.push("--auto".to_string());
         }
 
         let mut prompt = compose_driver_prompt(ctx.req);
+        if !is_read_only {
+            prompt.push_str("\n\n[GIT GUARDRAIL]\nDo NOT run git commit, git push, git reset, git rebase, or git checkout. Leave edits uncommitted in the working tree.");
+        }
         if let Some(schema) = &ctx.req.output_schema {
             prompt.push_str("\n\n[OUTPUT SCHEMA]\nRespond ONLY with valid JSON conforming to this JSON Schema:\n");
             prompt.push_str(&schema.to_string());
@@ -309,6 +370,8 @@ impl CliDriver for OpencodeDriver {
 mod tests {
     use super::*;
     use crate::agent::ReviewRequest;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt as _;
 
     #[test]
     fn opencode_driver_prepare_and_parse_output() {
@@ -322,7 +385,7 @@ mod tests {
         };
         let inv = OpencodeDriver
             .prepare(&DriverPrepareCtx {
-                binary: "opencode".into(),
+                binary: "/nonexistent/opencode-stub".into(),
                 req: &req,
                 relay_base_url: "http://127.0.0.1:9191",
                 relay_token: "rtok",
@@ -336,7 +399,9 @@ mod tests {
             })
             .unwrap();
         assert!(inv.args.contains(&"run".to_string()));
-        assert!(inv.args.contains(&"--standalone".to_string()));
+        assert!(inv.args.contains(&"--format".to_string()));
+        assert!(inv.args.contains(&"json".to_string()));
+        assert!(!inv.args.contains(&"--standalone".to_string()));
         assert!(!inv.args.contains(&"--auto".to_string()));
         assert!(
             inv.env
@@ -347,7 +412,9 @@ mod tests {
             std::fs::read_to_string(dir.path().join("opencode-config/opencode.json")).unwrap();
         assert!(cfg.contains("@ai-sdk/openai-compatible"));
         assert!(cfg.contains("{env:HOVERSTARE_RELAY_TOKEN}"));
-        assert!(cfg.contains("\"effect\":\"deny\""));
+        assert!(cfg.contains("\"permission\":"));
+        assert!(cfg.contains("\"edit\":\"deny\""));
+        assert!(cfg.contains("\"bash\":\"deny\""));
 
         let ndjson = concat!(
             "{\"type\":\"step_start\",\"sessionID\":\"ses_123\"}\n",
@@ -369,5 +436,71 @@ mod tests {
             )
             .unwrap_err();
         assert!(err.to_string().contains("unauthorized"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opencode_driver_probes_version_flags_and_develop_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin_1x = dir.path().join("opencode-1x");
+        std::fs::write(&bin_1x, "#!/bin/sh\necho '--format --pure --auto'\n").unwrap();
+        std::fs::set_permissions(&bin_1x, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let bin_2x = dir.path().join("opencode-2x");
+        std::fs::write(
+            &bin_2x,
+            "#!/bin/sh\necho '--standalone --archived --format --auto'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin_2x, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let req = ReviewRequest {
+            task_kind: TaskKind::Develop,
+            system_prompt: "sys".into(),
+            user_prompt: "fix bug".into(),
+            ..Default::default()
+        };
+        let inv1 = OpencodeDriver
+            .prepare(&DriverPrepareCtx {
+                binary: bin_1x.display().to_string(),
+                req: &req,
+                relay_base_url: "http://127.0.0.1:9191",
+                relay_token: "rtok",
+                workspace: dir.path(),
+                runtime_dir: dir.path(),
+                vendor_session_dir: dir.path(),
+                agy_model: None,
+                allow_exec: true,
+                soft_timeout_secs: 60,
+                is_develop: true,
+            })
+            .unwrap();
+        assert!(inv1.args.contains(&"--pure".to_string()));
+        assert!(inv1.args.contains(&"--auto".to_string()));
+        assert!(!inv1.args.contains(&"--standalone".to_string()));
+        assert!(!inv1.args.contains(&"--archived".to_string()));
+
+        let inv2 = OpencodeDriver
+            .prepare(&DriverPrepareCtx {
+                binary: bin_2x.display().to_string(),
+                req: &req,
+                relay_base_url: "http://127.0.0.1:9191",
+                relay_token: "rtok",
+                workspace: dir.path(),
+                runtime_dir: dir.path(),
+                vendor_session_dir: dir.path(),
+                agy_model: None,
+                allow_exec: true,
+                soft_timeout_secs: 60,
+                is_develop: true,
+            })
+            .unwrap();
+        assert!(inv2.args.contains(&"--standalone".to_string()));
+        assert!(inv2.args.contains(&"--archived".to_string()));
+        assert!(!inv2.args.contains(&"--pure".to_string()));
+
+        let cfg =
+            std::fs::read_to_string(dir.path().join("opencode-config/opencode.json")).unwrap();
+        assert!(cfg.contains("git commit*"));
     }
 }
