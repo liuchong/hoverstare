@@ -528,3 +528,157 @@ wait "$child"
     }
     unsafe { std::env::remove_var("TEST_A08_KILLPG_KEY") };
 }
+
+#[tokio::test]
+async fn a05_opencode_pi_fake_drivers_and_fork_guard() {
+    let ws = tempfile::tempdir().unwrap();
+    let bin_dir = tempfile::tempdir().unwrap();
+    let upstream = MockServer::start();
+
+    upstream.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/chat/completions")
+            .header("authorization", "Bearer dummy-upstream-opencode-pi");
+        then.status(200).json_body(json!({
+            "id": "chat-op-pi",
+            "choices": [{
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": "{\"findings\":[],\"summary\":\"opencode/pi clean\"}"
+                },
+                "finish_reason": "stop"
+            }],
+            "usage": { "prompt_tokens": 11, "completion_tokens": 7 }
+        }));
+    });
+
+    let opencode_stub = write_exec_script(
+        bin_dir.path(),
+        "opencode",
+        r#"#!/usr/bin/env bash
+set -euo pipefail
+if [ -n "${GITHUB_TOKEN:-}" ] || [ -n "${TEST_OP_PI_KEY:-}" ]; then
+  echo "SECRET LEAKED INTO OPENCODE ENV" >&2
+  exit 99
+fi
+[ "${OPENCODE_DISABLE_PROJECT_CONFIG:-}" = "1" ]
+[ -f "${OPENCODE_CONFIG}" ]
+cat >/dev/null
+base=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["provider"]["hoverstare"]["options"]["baseURL"])' "$OPENCODE_CONFIG")
+resp=$(curl -sS --noproxy '*' -X POST "${base}/chat/completions" \
+  -H "content-type: application/json" \
+  -H "authorization: Bearer ${HOVERSTARE_RELAY_TOKEN}" \
+  -d '{"model":"hoverstare-model","messages":[{"role":"user","content":"review"}]}')
+text=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d["choices"][0]["message"]["content"])' "$resp")
+printf '{"type":"step_start","sessionID":"op-ses-1"}\n'
+printf '{"type":"text","sessionID":"op-ses-1","part":{"text":%s}}\n' "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$text")"
+printf '{"type":"step_finish","sessionID":"op-ses-1","part":{"reason":"stop"}}\n'
+"#,
+    );
+
+    let pi_stub = write_exec_script(
+        bin_dir.path(),
+        "pi",
+        r#"#!/usr/bin/env bash
+set -euo pipefail
+if [ -n "${GITHUB_TOKEN:-}" ] || [ -n "${TEST_OP_PI_KEY:-}" ]; then
+  echo "SECRET LEAKED INTO PI ENV" >&2
+  exit 99
+fi
+case "$*" in
+  *"--no-context-files"*);;
+  *) echo "MISSING --no-context-files" >&2; exit 94;;
+esac
+[ "${PI_OFFLINE:-}" = "1" ]
+cat >/dev/null
+models_file="${PI_CODING_AGENT_DIR}/models.json"
+[ -f "$models_file" ]
+base=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["providers"]["hoverstare"]["baseUrl"])' "$models_file")
+tok=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["providers"]["hoverstare"]["apiKey"])' "$models_file")
+resp=$(curl -sS --noproxy '*' -X POST "${base}/chat/completions" \
+  -H "content-type: application/json" \
+  -H "authorization: Bearer ${tok}" \
+  -d '{"model":"hoverstare-model","messages":[{"role":"user","content":"review"}]}')
+text=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d["choices"][0]["message"]["content"])' "$resp")
+printf '{"type":"session","id":"pi-ses-1"}\n'
+printf '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":%s}]}}\n' "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$text")"
+"#,
+    );
+
+    unsafe {
+        std::env::set_var("TEST_OP_PI_KEY", "dummy-upstream-opencode-pi");
+        std::env::set_var("GITHUB_TOKEN", "dummy-gh-token-isolated");
+    }
+
+    let prof = chat_profile("cc", upstream.base_url(), "TEST_OP_PI_KEY");
+    for (engine, bin) in [
+        (EngineKind::Opencode, opencode_stub.clone()),
+        (EngineKind::Pi, pi_stub.clone()),
+    ] {
+        let be = CliBackend::new(
+            engine,
+            bin.display().to_string(),
+            vec![prof.clone()],
+            None,
+            false,
+        )
+        .unwrap();
+        let run = be
+            .review(ReviewRequest {
+                system_prompt: "sys".into(),
+                user_prompt: "check".into(),
+                budget: Budget {
+                    max_tool_calls: 2,
+                    timeout: Duration::from_secs(15),
+                },
+                workspace: Some(ws.path().to_path_buf()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(
+            run.raw_output.contains("opencode/pi clean"),
+            "{}",
+            run.raw_output
+        );
+        assert_eq!(run.active_engine, engine.as_str());
+        assert_eq!(run.usage.input_tokens, 11);
+    }
+
+    // Fork PR guard also downgrades opencode and pi to read-only builtin.
+    let gh_dir = ws.path().join(".github");
+    std::fs::create_dir_all(&gh_dir).unwrap();
+    std::fs::write(
+        gh_dir.join("hoverstare.toml"),
+        format!(
+            r#"
+[providers.cc]
+preset = "commandcode"
+api_key_env = "TEST_OP_PI_KEY"
+
+[routing]
+default = "builtin@cc"
+review_passes = ["opencode@cc", "pi@cc"]
+
+[agents]
+opencode_bin = {:?}
+pi_bin = {:?}
+allow_fork_external_review = false
+"#,
+            opencode_stub.display().to_string(),
+            pi_stub.display().to_string()
+        ),
+    )
+    .unwrap();
+    let cfg = Config::load_from_workspace(ws.path(), true).unwrap();
+    let fork_passes =
+        AgentFactory::build_review_passes(&cfg, &RouteInputs::default(), 1, None, 0, true).unwrap();
+    assert_eq!(fork_passes[0].route.engine, EngineKind::Builtin);
+    assert_eq!(fork_passes[1].route.engine, EngineKind::Builtin);
+
+    unsafe {
+        std::env::remove_var("TEST_OP_PI_KEY");
+        std::env::remove_var("GITHUB_TOKEN");
+    }
+}

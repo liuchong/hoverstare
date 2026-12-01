@@ -257,7 +257,7 @@ HoverStare también puede *desarrollar* — los issues y PRs se convierten en un
 
 ## Agentes conectables, enrutamiento multiproveedor y continuidad de sesión
 
-HoverStare admite en `.github/hoverstare.toml`, enrutamiento dinámico en tres capas, motores CLI externos (`builtin`, `claude`, `codex`, `agy`) mediante un relay local loopback (`127.0.0.1:0`) y recuperación ante fallos (`notebook.jsonl`, `handoff.json`, `wip-round-N.patch`). La fase 1 admite `auth = "api_key"`.
+HoverStare admite en `.github/hoverstare.toml`, enrutamiento dinámico en tres capas, motores CLI externos (`builtin`, `claude`, `codex`, `agy`, `opencode`, `pi`) mediante un relay local loopback (`127.0.0.1:0`) y recuperación ante fallos (`notebook.jsonl`, `handoff.json`, `wip-round-N.patch`). La fase 1 admite `auth = "api_key"`.
 
 ### Proveedores nombrados y cambio dinámico
 

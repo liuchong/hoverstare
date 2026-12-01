@@ -20,6 +20,8 @@ pub enum EngineKind {
     Claude,
     Codex,
     Agy,
+    Opencode,
+    Pi,
 }
 
 impl EngineKind {
@@ -29,6 +31,8 @@ impl EngineKind {
             "claude" => Some(Self::Claude),
             "codex" => Some(Self::Codex),
             "agy" => Some(Self::Agy),
+            "opencode" => Some(Self::Opencode),
+            "pi" => Some(Self::Pi),
             _ => None,
         }
     }
@@ -39,6 +43,8 @@ impl EngineKind {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Agy => "agy",
+            Self::Opencode => "opencode",
+            Self::Pi => "pi",
         }
     }
 
@@ -440,7 +446,7 @@ pub fn resolve_for_target(
         .profile
         .reformat_model
         .clone()
-        .unwrap_or_else(|| cfg.reformat_model.clone());
+        .unwrap_or_else(|| primary.profile.model.clone());
     let effective_context_tokens = primary.profile.context_tokens.or(cfg.context_tokens);
 
     Ok(ResolvedRoute {
@@ -551,6 +557,8 @@ mod tests {
     #[test]
     fn route_parsing_markers_precedence_and_table_render() {
         assert_eq!(EngineKind::parse("agy"), Some(EngineKind::Agy));
+        assert_eq!(EngineKind::parse("opencode"), Some(EngineKind::Opencode));
+        assert_eq!(EngineKind::parse("pi"), Some(EngineKind::Pi));
         assert_eq!(EngineKind::parse("unknown"), None);
 
         let t1 = RouteTarget::parse("codex@cc-ds", "fallback").unwrap();

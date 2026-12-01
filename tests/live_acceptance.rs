@@ -199,6 +199,105 @@ default = "builtin@cc_ds"
         assert_eq!(codex_run.active_engine, "codex");
         assert_eq!(codex_run.active_provider, "cc_ds");
     }
+
+    let find_bin = |name: &str, fallbacks: &[&str]| -> Option<String> {
+        if has_command(name) {
+            return Some(name.to_string());
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            for rel in fallbacks {
+                let candidate = std::path::PathBuf::from(&home).join(rel);
+                if candidate.is_file() {
+                    return Some(candidate.display().to_string());
+                }
+            }
+        }
+        None
+    };
+
+    if let Some(agy_bin) = find_bin("agy", &[".local/bin/agy"]) {
+        let agy_be = CliBackend::new(
+            EngineKind::Agy,
+            agy_bin,
+            vec![cc_profile.clone()],
+            None,
+            false,
+        )
+        .unwrap();
+        let agy_run = agy_be
+            .review(ReviewRequest {
+                system_prompt: "Reply concisely with no file edits.".into(),
+                user_prompt: "Reply with the single word LIVE_AGY_OK.".into(),
+                budget: Budget {
+                    max_tool_calls: 4,
+                    timeout: Duration::from_secs(90),
+                },
+                task_kind: TaskKind::Review,
+                workspace: Some(ws.path().to_path_buf()),
+                ..Default::default()
+            })
+            .await
+            .expect("A13 real agy CLI via LoopbackRelay -> Command Code failed");
+        assert!(!agy_run.raw_output.trim().is_empty());
+        assert_eq!(agy_run.active_engine, "agy");
+        assert_eq!(agy_run.active_provider, "cc_ds");
+    }
+
+    if let Some(opencode_bin) = find_bin("opencode", &[".opencode/bin/opencode"]) {
+        let opencode_be = CliBackend::new(
+            EngineKind::Opencode,
+            opencode_bin,
+            vec![cc_profile.clone()],
+            None,
+            false,
+        )
+        .unwrap();
+        let opencode_run = opencode_be
+            .review(ReviewRequest {
+                system_prompt: "Reply concisely with no file edits.".into(),
+                user_prompt: "Reply with the single word LIVE_OPENCODE_OK.".into(),
+                budget: Budget {
+                    max_tool_calls: 4,
+                    timeout: Duration::from_secs(90),
+                },
+                task_kind: TaskKind::Review,
+                workspace: Some(ws.path().to_path_buf()),
+                ..Default::default()
+            })
+            .await
+            .expect("A13 real opencode CLI via LoopbackRelay -> Command Code failed");
+        assert!(!opencode_run.raw_output.trim().is_empty());
+        assert_eq!(opencode_run.active_engine, "opencode");
+        assert_eq!(opencode_run.active_provider, "cc_ds");
+    }
+
+    if let Some(pi_bin) = find_bin("pi", &[".local/bin/pi"]) {
+        let pi_be = CliBackend::new(
+            EngineKind::Pi,
+            pi_bin,
+            vec![cc_profile.clone()],
+            None,
+            false,
+        )
+        .unwrap();
+        let pi_run = pi_be
+            .review(ReviewRequest {
+                system_prompt: "Reply concisely with no file edits.".into(),
+                user_prompt: "Reply with the single word LIVE_PI_OK.".into(),
+                budget: Budget {
+                    max_tool_calls: 4,
+                    timeout: Duration::from_secs(90),
+                },
+                task_kind: TaskKind::Review,
+                workspace: Some(ws.path().to_path_buf()),
+                ..Default::default()
+            })
+            .await
+            .expect("A13 real pi CLI via LoopbackRelay -> Command Code failed");
+        assert!(!pi_run.raw_output.trim().is_empty());
+        assert_eq!(pi_run.active_engine, "pi");
+        assert_eq!(pi_run.active_provider, "cc_ds");
+    }
 }
 
 #[tokio::test]

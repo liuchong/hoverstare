@@ -547,6 +547,20 @@ fallback = ["opencode-ds"]
         Some(1)
     );
 
+    // Phase 1.5: opencode & pi route parsing & command parsing.
+    let opencode_cmd =
+        parse_command_with_override("@hoverstare --with opencode@cc review").unwrap();
+    assert_eq!(opencode_cmd.0, MentionCommand::Review);
+    assert_eq!(opencode_cmd.1.route.as_deref(), Some("opencode@cc"));
+    assert_eq!(
+        parse_use_target("pi@opencode-ds", &cfg.providers, "cc-ds").unwrap(),
+        RouteMarker {
+            engine: Some(EngineKind::Pi),
+            provider: Some("opencode-ds".to_string()),
+            reset: false,
+        }
+    );
+
     unsafe {
         std::env::remove_var("TEST_MENTION_CC_KEY");
         std::env::remove_var("GITHUB_TOKEN");

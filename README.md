@@ -277,7 +277,7 @@ events: a place where you actually build the feature, end to end, in the open.
 
 ## Pluggable Agents, Multi-Provider Routing & Session Continuity
 
-HoverStare supports multiple named `[providers.*]` presets (`openai`, `openai-chat`, `anthropic`, `gemini`, `deepseek`, `kimi`, `openrouter`, `commandcode`, `opencode-go`) in `.github/hoverstare.toml`, three-layer dynamic routing (`--route`/`--with`, `@hoverstare use`, env, TOML), optional external CLI engines (`builtin`, `claude`, `codex`, `agy`) connected through an ephemeral in-process loopback protocol relay (`127.0.0.1:0`), and durable cross-engine sessions (`notebook.jsonl`, `handoff.json`, `wip-round-N.patch`). Official subscription/OAuth channels are planned for Phase 2 (`auth = "api_key"` in Phase 1).
+HoverStare supports multiple named `[providers.*]` presets (`openai`, `openai-chat`, `anthropic`, `gemini`, `deepseek`, `kimi`, `openrouter`, `commandcode`, `opencode-go`) in `.github/hoverstare.toml`, three-layer dynamic routing (`--route`/`--with`, `@hoverstare use`, env, TOML), optional external CLI engines (`builtin`, `claude`, `codex`, `agy`, `opencode`, `pi`) connected through an ephemeral in-process loopback protocol relay (`127.0.0.1:0`), and durable cross-engine sessions (`notebook.jsonl`, `handoff.json`, `wip-round-N.patch`). Official subscription/OAuth channels are planned for Phase 2 (`auth = "api_key"` in Phase 1).
 
 ### Named Providers & Dynamic Switching
 

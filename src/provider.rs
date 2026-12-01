@@ -302,6 +302,8 @@ impl ProviderCatalog {
                 .auth_header
                 .or(preset_defaults.map(|d| d.auth_header))
                 .unwrap_or_else(|| protocol.default_auth_header());
+            let has_own_model =
+                spec.model.is_some() || preset_defaults.and_then(|d| d.default_model).is_some();
             let model = spec
                 .model
                 .or_else(|| preset_defaults.and_then(|d| d.default_model.map(str::to_string)))
@@ -309,9 +311,13 @@ impl ProviderCatalog {
             if model.trim().is_empty() {
                 bail!("provider {trimmed:?} resolved an empty model name");
             }
-            let reformat_model = spec
-                .reformat_model
-                .or_else(|| Some(default_reformat_model.to_string()));
+            let reformat_model = Some(spec.reformat_model.unwrap_or_else(|| {
+                if has_own_model || default_reformat_model.trim().is_empty() {
+                    model.clone()
+                } else {
+                    default_reformat_model.to_string()
+                }
+            }));
             let context_tokens = spec
                 .context_tokens
                 .or_else(|| preset_defaults.map(|d| d.context_tokens))
@@ -545,5 +551,64 @@ mod tests {
             KeyStatus::Ready
         );
         assert!(resolve_api_key_with(prof, |_| None).is_err());
+
+        // Preset with its own model falls back reformat_model to its own model,
+        // not an unrelated top-level default_reformat_model.
+        let mut raw_reformat = BTreeMap::new();
+        raw_reformat.insert(
+            "cc".into(),
+            ProviderProfileToml {
+                preset: Some(ProviderPreset::Commandcode),
+                protocol: None,
+                base_url: None,
+                api_key_env: None,
+                auth: None,
+                auth_header: None,
+                model: None,
+                reformat_model: None,
+                context_tokens: None,
+                set_temperature: None,
+                thinking: None,
+                reasoning_effort: None,
+            },
+        );
+        raw_reformat.insert(
+            "custom_no_model".into(),
+            ProviderProfileToml {
+                preset: None,
+                protocol: Some(ProtocolKind::OpenaiChat),
+                base_url: Some("https://api.example.com/v1".into()),
+                api_key_env: Some("TEST_KEY".into()),
+                auth: None,
+                auth_header: None,
+                model: None,
+                reformat_model: None,
+                context_tokens: None,
+                set_temperature: None,
+                thinking: None,
+                reasoning_effort: None,
+            },
+        );
+        let cat_reformat = ProviderCatalog::build(
+            raw_reformat,
+            "claude-sonnet-4-6",
+            "claude-haiku-4-5",
+            None,
+            true,
+            ReasoningOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            cat_reformat.get("cc").unwrap().reformat_model.as_deref(),
+            Some("deepseek/deepseek-v4.1-flash")
+        );
+        assert_eq!(
+            cat_reformat
+                .get("custom_no_model")
+                .unwrap()
+                .reformat_model
+                .as_deref(),
+            Some("claude-haiku-4-5")
+        );
     }
 }

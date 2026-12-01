@@ -3,6 +3,8 @@
 pub mod agy;
 pub mod claude;
 pub mod codex;
+pub mod opencode;
+pub mod pi;
 
 use std::path::{Path, PathBuf};
 
@@ -60,6 +62,8 @@ pub fn driver_for(engine: EngineKind) -> Result<Box<dyn CliDriver>, AgentError> 
         EngineKind::Claude => Ok(Box::new(claude::ClaudeDriver)),
         EngineKind::Codex => Ok(Box::new(codex::CodexDriver)),
         EngineKind::Agy => Ok(Box::new(agy::AgyDriver)),
+        EngineKind::Opencode => Ok(Box::new(opencode::OpencodeDriver)),
+        EngineKind::Pi => Ok(Box::new(pi::PiDriver)),
         EngineKind::Builtin => Err(AgentError::Backend(
             "builtin engine does not use a CliDriver".to_string(),
         )),
@@ -102,6 +106,8 @@ mod tests {
         assert!(driver_for(EngineKind::Claude).is_ok());
         assert!(driver_for(EngineKind::Codex).is_ok());
         assert!(driver_for(EngineKind::Agy).is_ok());
+        assert!(driver_for(EngineKind::Opencode).is_ok());
+        assert!(driver_for(EngineKind::Pi).is_ok());
         assert!(driver_for(EngineKind::Builtin).is_err());
 
         let mut req = ReviewRequest {

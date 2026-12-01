@@ -124,12 +124,12 @@
 
 ### 4.8 可拔插外部 CLI 驱动边界（spec 22）
 
-- **面**：外部 CLI（`claude` / `codex` / `agy`）可能继承环境变量中的 GitHub/GPG/LLM 密钥，
+- **面**：外部 CLI（`claude` / `codex` / `agy` / `opencode` / `pi`）可能继承环境变量中的 GitHub/GPG/LLM 密钥，
   或者自动发现 PR 工作区中的 `CLAUDE.md`、`AGENTS.md`、`GEMINI.md`、hooks 与 MCP 配置；
   另外某些驱动（如 `agy`）在禁用 slash commands 的无头模式下仍可能读取工作区说明文件。
 - **对策**：子进程启动必先 `env_clear()`，仅按白名单注入 `PATH`、隔离 `HOME`、`TMPDIR`、
-  `NO_PROXY=127.0.0.1,localhost,::1` 及本地 Relay 一次性临时地址/token；`claude` 与 `codex`
-  启用严格隔离参数屏蔽工作区自动发现与 hooks；对于仍可能读取工作区文档的外部驱动，
+  `NO_PROXY=127.0.0.1,localhost,::1` 及本地 Relay 一次性临时地址/token；`claude`、`codex`、`opencode`
+  与 `pi` 启用严格隔离参数屏蔽工作区自动发现、扩展、skills 与 hooks；对于仍可能读取工作区文档的外部驱动，
   非同仓 fork PR 审查在 `allow_fork_external_review = false`（默认）时机械禁止使用外部 CLI，
   强制回退到机器层只读的 `builtin` 引擎；所有子进程绑定独立进程组并执行两段式超时 `killpg`。
 - **残余**：若仓库协作者显式开启 `allow_fork_external_review = true` 或启用 `allow_exec`，

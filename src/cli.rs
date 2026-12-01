@@ -127,7 +127,7 @@ pub struct DevelopArgs {
     #[arg(long)]
     pub route: Option<String>,
 
-    /// Override agent engine (`builtin`, `claude`, `codex`, `agy`)
+    /// Override agent engine (`builtin`, `claude`, `codex`, `agy`, `opencode`, `pi`)
     #[arg(long)]
     pub agent: Option<String>,
 
@@ -180,7 +180,7 @@ pub struct ReviewArgs {
     #[arg(long)]
     pub route: Option<String>,
 
-    /// Override agent engine (`builtin`, `claude`, `codex`, `agy`)
+    /// Override agent engine (`builtin`, `claude`, `codex`, `agy`, `opencode`, `pi`)
     #[arg(long)]
     pub agent: Option<String>,
 

@@ -351,8 +351,7 @@ mod tests {
     use crate::findings::Location;
 
     fn cfg() -> Config {
-        unsafe { std::env::set_var("OPENAI_API_KEY", "test") };
-        Config::load().unwrap()
+        Config::load_read_only().unwrap()
     }
 
     fn diff() -> ParsedDiff {

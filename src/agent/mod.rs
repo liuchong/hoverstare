@@ -111,7 +111,7 @@ pub struct ReviewRun {
     pub usage: Usage,
     /// Whether execution terminated due to exhausting tool/round/time budget.
     pub budget_exhausted: bool,
-    /// Engine that produced this run (`builtin`, `claude`, `codex`, `agy`).
+    /// Engine that produced this run (`builtin`, `claude`, `codex`, `agy`, `opencode`, `pi`).
     pub active_engine: String,
     /// Provider profile name that actually served this run (reflecting any failover).
     pub active_provider: String,

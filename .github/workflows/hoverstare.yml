@@ -326,6 +326,69 @@ jobs:
 
       # 路由（spec 09/11/20）：pull_request -> review；纯 issue -> develop；
       # PR 评论（剥离前置 --with/--agent/--provider 后）review|explain|help|providers|use|空 -> mention；其余 -> develop
+      - name: Install external CLI agents (on demand)
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+          HOVERSTARE_ROUTE_VAR: ${{ vars.HOVERSTARE_ROUTE }}
+          HOVERSTARE_AGENT_VAR: ${{ vars.HOVERSTARE_AGENT }}
+          PR_OR_ISSUE_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr || '' }}
+        run: |
+          set -euo pipefail
+          route_signals=""
+          if [ -f .github/hoverstare.toml ]; then
+            route_signals+=$'\n'"$(grep -E '^[[:space:]]*(default|fallback|review|develop|explain|reformat|review_passes)[[:space:]]*=' .github/hoverstare.toml || true)"
+          fi
+          route_signals+=$'\n'"$HOVERSTARE_ROUTE_VAR"$'\n'"$HOVERSTARE_AGENT_VAR"
+          if [ -n "${GITHUB_EVENT_PATH:-}" ] && [ -f "$GITHUB_EVENT_PATH" ]; then
+            comment_body="$(jq -r '.comment.body // .review.body // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+            route_signals+=$'\n'"$comment_body"
+          fi
+          if [ -n "$PR_OR_ISSUE_NUMBER" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
+            latest_marker="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_OR_ISSUE_NUMBER}/comments?per_page=100" --jq '.[].body' 2>/dev/null \
+              | { grep -oE '<!-- hoverstare-route:\{[^}]*\} -->' || true; } | tail -n 1 || true)"
+            route_signals+=$'\n'"$latest_marker"
+          fi
+
+          needed=""
+          add_needed() {
+            case " $needed " in
+              *" $1 "*) ;;
+              *) needed="${needed:+$needed }$1" ;;
+            esac
+          }
+          for eng in claude codex agy opencode pi; do
+            if printf '%s\n' "$route_signals" | grep -qiE "(@hoverstare[[:space:]]+use[[:space:]]+${eng}(@|[[:space:]]|$)|(--with|--agent|--route)([[:space:]]+|=)${eng}(@|[[:space:]]|$)|\"engine\"[[:space:]]*:[[:space:]]*\"${eng}\"|\"${eng}@|^[[:space:]]*${eng}(@|$))"; then
+              add_needed "$eng"
+            fi
+          done
+
+          if [ -z "$needed" ]; then
+            echo "::notice::no external CLI agents required for this event"
+            exit 0
+          fi
+
+          echo "::notice::installing on-demand external CLI agents: $needed"
+          for eng in $needed; do
+            case "$eng" in
+              claude)
+                command -v claude >/dev/null 2>&1 || npm install -g @anthropic-ai/claude-code ;;
+              codex)
+                command -v codex >/dev/null 2>&1 || npm install -g @openai/codex ;;
+              pi)
+                command -v pi >/dev/null 2>&1 || npm install -g @earendil-works/pi-coding-agent ;;
+              opencode)
+                if ! command -v opencode >/dev/null 2>&1; then
+                  curl -fsSL https://opencode.ai/install | bash
+                fi
+                printf '%s\n' "$HOME/.opencode/bin" >> "$GITHUB_PATH" ;;
+              agy)
+                if ! command -v agy >/dev/null 2>&1; then
+                  curl -fsSL https://antigravity.google/cli/install.sh | bash
+                fi
+                printf '%s\n' "$HOME/.local/bin" >> "$GITHUB_PATH" ;;
+            esac
+          done
+
       - name: Run hoverstare
         env:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}

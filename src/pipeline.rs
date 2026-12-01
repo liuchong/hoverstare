@@ -964,10 +964,7 @@ mod tests {
     }
 
     fn cfg() -> Config {
-        unsafe {
-            std::env::set_var("OPENAI_API_KEY", "test");
-        }
-        let mut c = Config::load().unwrap();
+        let mut c = Config::load_read_only().unwrap();
         c.model = "main-model".into();
         c.reformat_model = "reformat-model".into();
         c.timeout_secs = 5;

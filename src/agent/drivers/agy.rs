@@ -9,6 +9,9 @@ use crate::agent::drivers::{
 use crate::agent::{AgentError, TaskKind};
 use crate::provider::ProtocolKind;
 use crate::routing::EngineKind;
+use crate::sanitize::redact_secrets;
+
+const AGY_INLINE_PROMPT_LIMIT: usize = 64 * 1024;
 
 pub struct AgyDriver;
 
@@ -26,26 +29,63 @@ impl CliDriver for AgyDriver {
         std::fs::create_dir_all(&agy_dir)
             .map_err(|e| AgentError::Backend(format!("failed to create isolated agy dir: {e}")))?;
 
+        let model_key = ctx
+            .agy_model
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .unwrap_or("hoverstare");
+        let custom_model_uri =
+            format!("gemini-api://generativelanguage.googleapis.com/models/{model_key}");
+
         let is_read_only = matches!(
             ctx.req.task_kind,
             TaskKind::Review | TaskKind::Discuss | TaskKind::Reformat
         );
-        let settings = if is_read_only {
+        let permissions = if is_read_only {
             json!({
-                "modelProvider": "gemini",
-                "allowNonWorkspaceAccess": false,
-                "enableTerminalSandbox": true,
-                "permissions": {
-                    "deny": ["run_command", "write_file", "edit_file", "multi_replace_file_content", "replace_file_content"]
-                }
+                "allow": ["read_file(*)"],
+                "deny": [
+                    "write_file(*)",
+                    "command(*)",
+                    "read_url(*)",
+                    "execute_url(*)",
+                    "mcp(*)",
+                    "unsandboxed(*)"
+                ]
+            })
+        } else if ctx.allow_exec {
+            json!({
+                "allow": ["read_file(*)", "write_file(*)", "command(*)"],
+                "deny": ["read_url(*)", "execute_url(*)", "mcp(*)", "unsandboxed(*)"]
             })
         } else {
             json!({
-                "modelProvider": "gemini",
-                "allowNonWorkspaceAccess": false,
-                "enableTerminalSandbox": true
+                "allow": ["read_file(*)", "write_file(*)"],
+                "deny": [
+                    "command(*)",
+                    "read_url(*)",
+                    "execute_url(*)",
+                    "mcp(*)",
+                    "unsandboxed(*)"
+                ]
             })
         };
+
+        let settings = json!({
+            "modelProvider": "gemini",
+            "allowNonWorkspaceAccess": false,
+            "enableTerminalSandbox": true,
+            "customModelsConfig": {
+                "customModels": {
+                    model_key: {
+                        "modelName": custom_model_uri,
+                        "displayName": format!("HoverStare Relay ({model_key})"),
+                        "supportsImages": false
+                    }
+                }
+            },
+            "permissions": permissions
+        });
         let settings_path = ctx.runtime_dir.join("agy-settings.json");
         std::fs::write(&settings_path, settings.to_string())
             .map_err(|e| AgentError::Backend(format!("failed to write agy settings file: {e}")))?;
@@ -62,22 +102,42 @@ impl CliDriver for AgyDriver {
             settings_path.display().to_string(),
             "--print-timeout".to_string(),
             timeout_arg,
+            "--mode".to_string(),
+            if is_read_only {
+                "plan".to_string()
+            } else {
+                "accept-edits".to_string()
+            },
+            "--model".to_string(),
+            model_key.to_string(),
         ];
 
         if let Some(session) = &ctx.req.session_context {
             args.push("--add-dir".to_string());
             args.push(session.session_dir.display().to_string());
         }
-        if let Some(model) = ctx.agy_model.filter(|m| !m.trim().is_empty()) {
-            args.push("--model".to_string());
-            args.push(model.trim().to_string());
-        }
         if let Some(schema) = &ctx.req.output_schema {
             args.push("--json-schema".to_string());
             args.push(schema.to_string());
         }
+
         // `--print=<prompt>` must stay attached with `=` (Phase 0 Spike finding).
-        args.push(format!("--print={prompt}"));
+        // Oversized prompts spill into a file readable via `--add-dir` so we never hit E2BIG.
+        let print_arg = if prompt.len() > AGY_INLINE_PROMPT_LIMIT {
+            let prompt_path = ctx.runtime_dir.join("agy-prompt.md");
+            std::fs::write(&prompt_path, &prompt).map_err(|e| {
+                AgentError::Backend(format!("failed to write agy prompt spill file: {e}"))
+            })?;
+            args.push("--add-dir".to_string());
+            args.push(ctx.runtime_dir.display().to_string());
+            format!(
+                "--print=Read the complete task instructions from {} and follow them strictly.",
+                prompt_path.display()
+            )
+        } else {
+            format!("--print={prompt}")
+        };
+        args.push(print_arg);
 
         let env = vec![
             (
@@ -114,13 +174,53 @@ impl CliDriver for AgyDriver {
             {
                 vendor_session_id = Some(sid.to_string());
             }
-            val.get("response")
-                .or_else(|| val.get("text"))
-                .or_else(|| val.get("result"))
-                .or_else(|| val.get("output"))
+
+            let is_error = val
+                .get("status")
                 .and_then(Value::as_str)
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| stdout.trim().to_string())
+                .is_some_and(|s| s.eq_ignore_ascii_case("ERROR"))
+                || val.get("is_error").and_then(Value::as_bool) == Some(true);
+            if is_error {
+                let detail = val
+                    .get("error")
+                    .and_then(|e| {
+                        e.as_str()
+                            .map(ToString::to_string)
+                            .or_else(|| {
+                                e.get("message")
+                                    .and_then(Value::as_str)
+                                    .map(ToString::to_string)
+                            })
+                            .or_else(|| Some(e.to_string()))
+                    })
+                    .or_else(|| {
+                        val.get("message")
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string)
+                    })
+                    .or_else(|| {
+                        val.get("response")
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string)
+                    })
+                    .unwrap_or_else(|| stderr.trim().to_string());
+                return Err(AgentError::Backend(format!(
+                    "agy returned ERROR status: {}",
+                    redact_secrets(&detail)
+                )));
+            }
+
+            if let Some(structured) = val.get("structured_output").filter(|v| !v.is_null()) {
+                structured.to_string()
+            } else {
+                val.get("response")
+                    .or_else(|| val.get("text"))
+                    .or_else(|| val.get("result"))
+                    .or_else(|| val.get("output"))
+                    .and_then(Value::as_str)
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| stdout.trim().to_string())
+            }
         } else {
             stdout.trim().to_string()
         };
@@ -171,8 +271,12 @@ mod tests {
         assert!(inv.args.iter().any(|a| a.starts_with("--print=")));
         assert!(inv.args.contains(&"gemini-2.5-pro".to_string()));
         assert!(inv.args.contains(&"--json-schema".to_string()));
+        assert!(inv.args.contains(&"plan".to_string()));
         let settings = std::fs::read_to_string(dir.path().join("agy-settings.json")).unwrap();
         assert!(settings.contains("enableTerminalSandbox"));
+        assert!(settings.contains("customModelsConfig"));
+        assert!(settings.contains("read_file(*)"));
+        assert!(settings.contains("write_file(*)"));
 
         let out = AgyDriver
             .parse_output(
@@ -184,9 +288,58 @@ mod tests {
         assert_eq!(out.vendor_session_id.as_deref(), Some("c-9"));
         assert_eq!(out.text, "clean review");
 
+        let structured = AgyDriver
+            .parse_output(
+                r#"{"status":"SUCCESS","response":"prose","structured_output":{"findings":[]}}"#,
+                "",
+                None,
+            )
+            .unwrap();
+        assert_eq!(structured.text, r#"{"findings":[]}"#);
+
+        let err = AgyDriver
+            .parse_output(
+                r#"{"status":"ERROR","error":"invalid model selection"}"#,
+                "",
+                None,
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("invalid model selection"));
+
         let plain = AgyDriver
             .parse_output("not-json rate_limit_error", "", None)
             .unwrap();
         assert!(plain.budget_exhausted);
+    }
+
+    #[test]
+    fn agy_driver_defaults_model_and_spills_oversized_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let req = ReviewRequest {
+            task_kind: TaskKind::Develop,
+            system_prompt: "sys".into(),
+            user_prompt: "x".repeat(AGY_INLINE_PROMPT_LIMIT + 128),
+            ..Default::default()
+        };
+        let inv = AgyDriver
+            .prepare(&DriverPrepareCtx {
+                binary: "agy".into(),
+                req: &req,
+                relay_base_url: "http://127.0.0.1:9999",
+                relay_token: "gtok",
+                workspace: dir.path(),
+                runtime_dir: dir.path(),
+                vendor_session_dir: dir.path(),
+                agy_model: None,
+                allow_exec: true,
+                soft_timeout_secs: 60,
+                is_develop: true,
+            })
+            .unwrap();
+        assert!(inv.args.contains(&"hoverstare".to_string()));
+        assert!(inv.args.contains(&"accept-edits".to_string()));
+        assert!(dir.path().join("agy-prompt.md").is_file());
+        let print_arg = inv.args.iter().find(|a| a.starts_with("--print=")).unwrap();
+        assert!(print_arg.len() < 1024);
     }
 }

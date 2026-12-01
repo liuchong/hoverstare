@@ -241,7 +241,7 @@ HoverStare 还能**开发**——issue 和 PR 就是一个对话驱动的开发�
 
 ## 可拔插外部 Agent、多 Provider 路由与跨引擎会话连续性
 
-HoverStare 在 `.github/hoverstare.toml` 中支持多个命名 `[providers.*]` 预设（`openai`、`openai-chat`、`anthropic`、`gemini`、`deepseek`、`kimi`、`openrouter`、`commandcode`、`opencode-go`）、三层动态切换（命令行、`@hoverstare --with`、`@hoverstare use`、环境变量与阶段路由）、通过进程内 Loopback 协议中转模块（`127.0.0.1:0`）驱动的可选外部 CLI 引擎（`builtin`、`claude`、`codex`、`agy`），以及失败断点续接（`notebook.jsonl`、`handoff.json`、`wip-round-N.patch`）。一期仅开放第三方 `auth = "api_key"`，官方订阅渠道计划二期支持。
+HoverStare 在 `.github/hoverstare.toml` 中支持多个命名 `[providers.*]` 预设（`openai`、`openai-chat`、`anthropic`、`gemini`、`deepseek`、`kimi`、`openrouter`、`commandcode`、`opencode-go`）、三层动态切换（命令行、`@hoverstare --with`、`@hoverstare use`、环境变量与阶段路由）、通过进程内 Loopback 协议中转模块（`127.0.0.1:0`）驱动的可选外部 CLI 引擎（`builtin`、`claude`、`codex`、`agy`、`opencode`、`pi`），以及失败断点续接（`notebook.jsonl`、`handoff.json`、`wip-round-N.patch`）。一期仅开放第三方 `auth = "api_key"`，官方订阅渠道计划二期支持。
 
 ### 命名 Provider 配置与动态切换
 

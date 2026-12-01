@@ -68,7 +68,7 @@ GitHub Action 是**最典型的接入形态**，不是唯一的形态：审查�
  ├──────────┴──────────┴──────────────┴────────────────┴──────────────┤
  │ AgentFactory / AgentBackend trait（支持按阶段与多 pass 自由混用）    │
  │  ├─ BuiltinBackend（默认，NativeChatClient 四协议 + AgentLoop）    │
- │  └─ CliBackend（可选：claude / codex / agy，env_clear + LoopbackRelay）│
+ │  └─ CliBackend（claude/codex/agy/opencode/pi，env_clear + LoopbackRelay）│
  └─────────────────────────────────────────────────────────────────────┘
 ```
 

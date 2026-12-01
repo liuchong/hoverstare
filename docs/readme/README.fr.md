@@ -258,7 +258,7 @@ HoverStare sait aussi *développer* — les issues et PR deviennent un environne
 
 ## Agents enfichables, routage multi-fournisseurs et continuité de session
 
-HoverStare prend en charge dans `.github/hoverstare.toml`, le routage dynamique à trois niveaux, les moteurs CLI externes (`builtin`, `claude`, `codex`, `agy`) via un relais local loopback (`127.0.0.1:0`) et la reprise après incident (`notebook.jsonl`, `handoff.json`, `wip-round-N.patch`). La phase 1 supporte `auth = "api_key"`.
+HoverStare prend en charge dans `.github/hoverstare.toml`, le routage dynamique à trois niveaux, les moteurs CLI externes (`builtin`, `claude`, `codex`, `agy`, `opencode`, `pi`) via un relais local loopback (`127.0.0.1:0`) et la reprise après incident (`notebook.jsonl`, `handoff.json`, `wip-round-N.patch`). La phase 1 supporte `auth = "api_key"`.
 
 ### Fournisseurs nommés et bascule dynamique
 

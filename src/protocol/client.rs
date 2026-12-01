@@ -134,15 +134,20 @@ impl ProtocolClient {
                 }
             };
 
-            let target_model = if idx == 0 && !req.model.is_empty() {
-                req.model.clone()
-            } else if is_reformat {
+            let target_model = if is_reformat {
                 profile
                     .reformat_model
-                    .clone()
-                    .unwrap_or_else(|| profile.model.clone())
-            } else {
+                    .as_deref()
+                    .filter(|m| !m.trim().is_empty())
+                    .or_else(|| {
+                        (!profile.model.trim().is_empty()).then_some(profile.model.as_str())
+                    })
+                    .unwrap_or(req.model.as_str())
+                    .to_string()
+            } else if !profile.model.trim().is_empty() {
                 profile.model.clone()
+            } else {
+                req.model.clone()
             };
 
             let mut tailored = req.clone();

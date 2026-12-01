@@ -258,7 +258,7 @@ HoverStare kann auch *entwickeln* — Issues und PRs werden zu einer dialoggeste
 
 ## Erweiterbare Agenten, Multi-Provider-Routing & Sitzungskontinuität
 
-HoverStare unterstützt in `.github/hoverstare.toml`, dreistufiges Routing, optionale externe CLI-Engines (`builtin`, `claude`, `codex`, `agy`) über ein lokales Loopback-Protokoll-Relay (`127.0.0.1:0`) sowie zustandsbasierte Wiederaufnahme (`notebook.jsonl`, `handoff.json`, `wip-round-N.patch`). Phase 1 unterstützt `auth = "api_key"`.
+HoverStare unterstützt in `.github/hoverstare.toml`, dreistufiges Routing, optionale externe CLI-Engines (`builtin`, `claude`, `codex`, `agy`, `opencode`, `pi`) über ein lokales Loopback-Protokoll-Relay (`127.0.0.1:0`) sowie zustandsbasierte Wiederaufnahme (`notebook.jsonl`, `handoff.json`, `wip-round-N.patch`). Phase 1 unterstützt `auth = "api_key"`.
 
 ### Benannte Provider & dynamisches Umschalten
 

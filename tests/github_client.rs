@@ -500,10 +500,7 @@ async fn reply_to_review_comment_works() {
 static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn cfg_with_status_checks(status_checks: bool) -> hoverstare::config::Config {
-    unsafe {
-        std::env::set_var("OPENAI_API_KEY", "test");
-    }
-    let mut c = hoverstare::config::Config::load().unwrap();
+    let mut c = hoverstare::config::Config::load_read_only().unwrap();
     c.status_checks = status_checks;
     c
 }
@@ -640,10 +637,9 @@ async fn merge_permission_denied_reacts_and_skips() {
 
     unsafe {
         std::env::set_var("GITHUB_API_URL", server.base_url());
-        std::env::set_var("OPENAI_API_KEY", "test");
     }
 
-    let cfg = Config::load().unwrap();
+    let cfg = Config::load_read_only().unwrap();
     let ev = hoverstare::event::DevEvent {
         repo: "o/r".into(),
         number: 1,
@@ -1033,11 +1029,13 @@ async fn run_review_emits_the_json_contract() {
 
     unsafe {
         std::env::set_var("GITHUB_API_URL", server.base_url());
+        std::env::set_var("OPENAI_API_KEY", "test");
         std::env::set_var("OPENAI_BASE_URL", format!("{}/v1", provider.base_url()));
         std::env::set_var("GITHUB_WORKSPACE", workspace.path());
     }
 
-    let cfg = cfg_with_status_checks(false);
+    let mut cfg = hoverstare::config::Config::load().unwrap();
+    cfg.status_checks = false;
     let configured_model = cfg.model.clone();
     let outcome = hoverstare::orchestrator::run_review(
         &cfg,

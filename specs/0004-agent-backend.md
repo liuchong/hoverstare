@@ -47,7 +47,7 @@ pub struct ReviewRun {
 约束：
 
 - 默认 `BuiltinBackend` 通过自建 `AgentLoop` + `NativeChatClient`（`src/protocol/`，原生支持 `openai-chat`、`openai-responses`、`anthropic`、`gemini` 四协议与 `fallback` 故障转移，见 spec 21）运行，不依赖任何第三方 agent 框架或外部 CLI；
-- 可选通过 `AgentFactory`（spec 22）切换为 `CliBackend<Driver>`（`claude` / `codex` / `agy`），并通过进程内 `LoopbackRelay`（spec 21）统一协议转译与密钥隔离。
+- 可选通过 `AgentFactory`（spec 22）切换为 `CliBackend<Driver>`（`claude` / `codex` / `agy` / `opencode` / `pi`），并通过进程内 `LoopbackRelay`（spec 21）统一协议转译与密钥隔离。
 
 ## 仓库指令文件（Repo instructions）
 

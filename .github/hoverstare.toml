@@ -14,3 +14,18 @@ set_temperature = false
 # 名字/邮箱按本仓库既有提交（刘冲 <mail@liuchong.dev>）保持一致。
 commit_identity = "coauthor"
 commit_author = "刘冲 <mail@liuchong.dev>"
+
+[providers.cc-ds]
+preset = "commandcode"
+api_key_env = "HOVERSTARE_COMMANDCODE_API_KEY"
+
+[providers.opencode-ds]
+preset = "opencode-go"
+api_key_env = "HOVERSTARE_OPENCODE_GO_API_KEY"
+
+[routing]
+default = "builtin@cc-ds"
+fallback = ["opencode-ds"]
+
+[agents]
+allow_exec = true

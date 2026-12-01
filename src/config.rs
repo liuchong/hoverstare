@@ -48,6 +48,8 @@ pub struct AgentsConfig {
     pub claude_bin: String,
     pub codex_bin: String,
     pub agy_bin: String,
+    pub opencode_bin: String,
+    pub pi_bin: String,
     pub agy_model: Option<String>,
     pub allow_exec: bool,
     pub allow_fork_external_review: bool,
@@ -59,6 +61,8 @@ impl Default for AgentsConfig {
             claude_bin: "claude".to_string(),
             codex_bin: "codex".to_string(),
             agy_bin: "agy".to_string(),
+            opencode_bin: "opencode".to_string(),
+            pi_bin: "pi".to_string(),
             agy_model: None,
             allow_exec: false,
             allow_fork_external_review: false,
@@ -73,6 +77,8 @@ impl AgentsConfig {
             EngineKind::Claude => Some(self.claude_bin.as_str()),
             EngineKind::Codex => Some(self.codex_bin.as_str()),
             EngineKind::Agy => Some(self.agy_bin.as_str()),
+            EngineKind::Opencode => Some(self.opencode_bin.as_str()),
+            EngineKind::Pi => Some(self.pi_bin.as_str()),
         }
     }
 }

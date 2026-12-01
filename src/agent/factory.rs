@@ -200,7 +200,11 @@ impl AgentFactory {
                 max_rounds,
                 is_reformat,
             )?),
-            ext @ (EngineKind::Claude | EngineKind::Codex | EngineKind::Agy) => {
+            ext @ (EngineKind::Claude
+            | EngineKind::Codex
+            | EngineKind::Agy
+            | EngineKind::Opencode
+            | EngineKind::Pi) => {
                 let binary = cfg
                     .agents
                     .binary_for(ext)
