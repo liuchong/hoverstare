@@ -140,6 +140,46 @@ fn push_gemini_content(contents: &mut Vec<Value>, role: &str, mut parts: Vec<Val
     }));
 }
 
+fn decode_function_response(
+    fr: &Value,
+    call_queues: &mut BTreeMap<String, VecDeque<String>>,
+    next_call_num: &mut usize,
+) -> CanonicalToolResult {
+    let name = fr
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("tool")
+        .to_string();
+    let call_id = fr
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| call_queues.get_mut(&name).and_then(VecDeque::pop_front))
+        .unwrap_or_else(|| {
+            let id = format!("call_{}", *next_call_num);
+            *next_call_num += 1;
+            id
+        });
+    let resp_val = fr.get("response");
+    let content = match resp_val {
+        Some(Value::Object(map)) if map.len() == 1 && map.contains_key("output") => {
+            match &map["output"] {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            }
+        }
+        Some(Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
+        None => String::new(),
+    };
+    CanonicalToolResult {
+        call_id,
+        name: Some(name),
+        content,
+        is_error: false,
+    }
+}
+
 pub fn decode_request(body: &Value, model: &str, stream: bool) -> anyhow::Result<CanonicalRequest> {
     let system_prompt = body
         .get("systemInstruction")
@@ -167,6 +207,7 @@ pub fn decode_request(body: &Value, model: &str, stream: bool) -> anyhow::Result
             };
             if role == "model" || role == "assistant" {
                 let mut c_parts = Vec::new();
+                let mut tool_results = Vec::new();
                 for p in parts {
                     if p.get("thought").and_then(Value::as_bool) == Some(true) {
                         continue;
@@ -198,10 +239,19 @@ pub fn decode_request(body: &Value, model: &str, stream: bool) -> anyhow::Result
                             name,
                             arguments,
                         });
+                    } else if let Some(fr) = p.get("functionResponse") {
+                        tool_results.push(decode_function_response(
+                            fr,
+                            &mut call_queues,
+                            &mut next_call_num,
+                        ));
                     }
                 }
                 if !c_parts.is_empty() {
                     messages.push(CanonicalMessage::Assistant(c_parts));
+                }
+                if !tool_results.is_empty() {
+                    messages.push(CanonicalMessage::ToolResult(tool_results));
                 }
             } else {
                 let mut text_parts = Vec::new();
@@ -210,41 +260,11 @@ pub fn decode_request(body: &Value, model: &str, stream: bool) -> anyhow::Result
                     if let Some(text) = p.get("text").and_then(Value::as_str) {
                         text_parts.push(CanonicalPart::Text(text.to_string()));
                     } else if let Some(fr) = p.get("functionResponse") {
-                        let name = fr
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or("tool")
-                            .to_string();
-                        let call_id = fr
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .map(str::to_string)
-                            .or_else(|| call_queues.get_mut(&name).and_then(VecDeque::pop_front))
-                            .unwrap_or_else(|| {
-                                let id = format!("call_{next_call_num}");
-                                next_call_num += 1;
-                                id
-                            });
-                        let resp_val = fr.get("response");
-                        let content = match resp_val {
-                            Some(Value::Object(map))
-                                if map.len() == 1 && map.contains_key("output") =>
-                            {
-                                match &map["output"] {
-                                    Value::String(s) => s.clone(),
-                                    other => other.to_string(),
-                                }
-                            }
-                            Some(Value::String(s)) => s.clone(),
-                            Some(other) => other.to_string(),
-                            None => String::new(),
-                        };
-                        tool_results.push(CanonicalToolResult {
-                            call_id,
-                            name: Some(name),
-                            content,
-                            is_error: false,
-                        });
+                        tool_results.push(decode_function_response(
+                            fr,
+                            &mut call_queues,
+                            &mut next_call_num,
+                        ));
                     }
                 }
                 if !tool_results.is_empty() {
@@ -549,10 +569,13 @@ impl SseEncoder {
                 ));
             }
             CanonicalStreamEvent::ToolCallStart { index, name, .. } => {
-                self.pending_tools
+                let entry = self
+                    .pending_tools
                     .entry(*index)
-                    .or_insert_with(|| (name.clone(), String::new()))
-                    .0 = name.clone();
+                    .or_insert_with(|| (String::new(), String::new()));
+                if !name.is_empty() {
+                    entry.0 = name.clone();
+                }
             }
             CanonicalStreamEvent::ToolCallArgsDelta { index, delta } => {
                 self.pending_tools
@@ -760,5 +783,67 @@ mod tests {
                 .feed(b"data: {\"error\":{\"message\":\"quota\"}}\n\n")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn gemini_decodes_function_response_in_model_role_and_preserves_sse_tool_name() {
+        let body = json!({
+            "contents": [
+                { "role": "user", "parts": [{ "text": "inspect file" }] },
+                {
+                    "role": "model",
+                    "parts": [{
+                        "functionCall": {
+                            "id": "call-agy-1",
+                            "name": "read_file",
+                            "args": { "Path": "src/lib.rs" }
+                        }
+                    }]
+                },
+                {
+                    "role": "model",
+                    "parts": [{
+                        "functionResponse": {
+                            "id": "call-agy-1",
+                            "name": "read_file",
+                            "response": { "output": "fn main() {}" }
+                        }
+                    }]
+                }
+            ]
+        });
+        let req = decode_request(&body, "gemini-2.5-pro", true).unwrap();
+        assert_eq!(req.messages.len(), 3);
+        match &req.messages[2] {
+            CanonicalMessage::ToolResult(results) => {
+                assert_eq!(results.len(), 1);
+                assert_eq!(results[0].call_id, "call-agy-1");
+                assert_eq!(results[0].name.as_deref(), Some("read_file"));
+                assert_eq!(results[0].content, "fn main() {}");
+            }
+            other => panic!("expected ToolResult message, got {other:?}"),
+        }
+
+        let mut enc = SseEncoder::new();
+        let _ = enc.encode(&CanonicalStreamEvent::ToolCallStart {
+            index: 0,
+            id: "c1".into(),
+            name: "read_file".into(),
+        });
+        let _ = enc.encode(&CanonicalStreamEvent::ToolCallStart {
+            index: 0,
+            id: String::new(),
+            name: String::new(),
+        });
+        let _ = enc.encode(&CanonicalStreamEvent::ToolCallArgsDelta {
+            index: 0,
+            delta: "{\"Path\":\"a.rs\"}".into(),
+        });
+        let chunks = enc.encode(&CanonicalStreamEvent::ToolCallEnd { index: 0 });
+        let joined: String = chunks
+            .iter()
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .collect();
+        assert!(joined.contains("\"name\":\"read_file\""), "{joined}");
     }
 }
