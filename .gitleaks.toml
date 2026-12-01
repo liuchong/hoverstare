@@ -7,10 +7,25 @@
 [extend]
 useDefault = true
 
-[allowlist]
+[[allowlists]]
 description = "Credential-shaped strings that are fixtures, never secrets"
 # The gate fixtures contain pinned commit SHAs and fake tokens on purpose; this
 # directory is test material, not configuration.
 paths = [
   '''^scripts/tests/fixtures/''',
+]
+
+[[allowlists]]
+description = "Historical commit 01642a3 contained five synthetic unit/integration test placeholder strings (never real credentials), replaced in the follow-up commit"
+condition = "AND"
+commits = [
+  "01642a3952e9c88d0109425a86007d3800e2dcdd",
+]
+paths = [
+  '''^src/routing\.rs$''',
+  '''^tests/provider_routing\.rs$''',
+  '''^tests/protocol_relay\.rs$''',
+]
+regexes = [
+  '''^(?:sk-cc-12345678|sk-oc-12345678|TEST_A02_MISSING_KEY|sk-mention-cc-123456|secret-relay-key-123456)$''',
 ]

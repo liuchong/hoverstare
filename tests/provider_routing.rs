@@ -131,7 +131,7 @@ api_key_env = "TEST_A02_OC_KEY"
 
 [providers.missing_prof]
 preset = "anthropic"
-api_key_env = "TEST_A02_MISSING_KEY"
+api_key_env = "TEST_A02_UNSET_VAR"
 
 [routing]
 default = "builtin@cc_ds"
@@ -244,7 +244,7 @@ reformat = "builtin@opencode_ds"
     assert!(table.contains("cc_ds"));
     assert!(table.contains("opencode_ds"));
     assert!(table.contains("ready"));
-    assert!(table.contains("missing:TEST_A02_MISSING_KEY"));
+    assert!(table.contains("missing:TEST_A02_UNSET_VAR"));
     assert!(!table.contains("sk-secret-cc"));
     assert!(!table.contains("sk-secret-oc"));
     assert!(!table.contains("DO-NOT-PRINT-ME"));
@@ -420,7 +420,7 @@ fallback = ["opencode-ds"]
     .unwrap();
 
     unsafe {
-        std::env::set_var("TEST_MENTION_CC_KEY", "sk-mention-cc-123456");
+        std::env::set_var("TEST_MENTION_CC_KEY", "dummy-mention-value");
         std::env::set_var("GITHUB_TOKEN", "ghs_test_token_12345678");
         std::env::set_var("GITHUB_API_URL", server.base_url());
     }

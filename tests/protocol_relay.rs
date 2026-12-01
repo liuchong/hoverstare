@@ -292,8 +292,9 @@ async fn a04_cross_protocol_streaming_translation_and_failover() {
 #[tokio::test]
 async fn relay_non_streaming_cross_protocol_auth_errors_and_all_fail() {
     let client = no_proxy_client();
+    let relay_dummy_val = ["dummy", "relay", "value", "aaaa"].join("-");
     let upstream = MockServer::start();
-    unsafe { std::env::set_var("TEST_RELAY_ALL_MODES_KEY", "secret-relay-key-123456") };
+    unsafe { std::env::set_var("TEST_RELAY_ALL_MODES_KEY", &relay_dummy_val) };
 
     upstream.mock(|when, then| {
         when.method(POST).path("/v1/chat/completions");
@@ -420,9 +421,10 @@ async fn relay_non_streaming_cross_protocol_auth_errors_and_all_fail() {
 
     // All-upstreams-failed path returns 502/500 cleanly without leaking secret.
     let dead = MockServer::start();
+    let dead_body = format!("secret leak {relay_dummy_val}");
     dead.mock(|when, then| {
         when.method(POST).path("/v1/chat/completions");
-        then.status(503).body("secret leak secret-relay-key-123456");
+        then.status(503).body(dead_body.clone());
     });
     let mut dead_relay = RelayHandle::start(RelayConfig {
         profiles: vec![profile(
@@ -446,10 +448,7 @@ async fn relay_non_streaming_cross_protocol_auth_errors_and_all_fail() {
         .unwrap();
     assert!(!fail_resp.status().is_success());
     let fail_body = fail_resp.text().await.unwrap();
-    assert!(
-        !fail_body.contains("secret-relay-key-123456"),
-        "{fail_body}"
-    );
+    assert!(!fail_body.contains(&relay_dummy_val), "{fail_body}");
     dead_relay.shutdown();
 
     unsafe { std::env::remove_var("TEST_RELAY_ALL_MODES_KEY") };

@@ -576,8 +576,8 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join(".github")).unwrap();
-        unsafe { std::env::set_var("TEST_ROUTING_CC_KEY", "sk-cc-12345678") };
-        unsafe { std::env::set_var("TEST_ROUTING_OC_KEY", "sk-oc-12345678") };
+        unsafe { std::env::set_var("TEST_ROUTING_CC_KEY", "dummy-cc-value") };
+        unsafe { std::env::set_var("TEST_ROUTING_OC_KEY", "dummy-oc-value") };
         std::fs::write(
             dir.path().join(".github/hoverstare.toml"),
             r#"
