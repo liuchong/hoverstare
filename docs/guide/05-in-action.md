@@ -10,7 +10,7 @@
 
 ### 1. 准备配置
 
-在 `.github/workflows/hoverstare.yml` 接入 `liuchong/hoverstare@v0.1.1`（见 [第 1 章 §1.5](01-introduction.md#15-两分钟跑通第一次审查)），并在 `.github/hoverstare.toml` 声明仓库级审查规则（可选）：
+在 `.github/workflows/hoverstare.yml` 接入 `liuchong/hoverstare@v0.1.2`（见 [第 1 章 §1.5](01-introduction.md#15-两分钟跑通第一次审查)），并在 `.github/hoverstare.toml` 声明仓库级审查规则（可选）：
 
 ```toml
 language = "zh-CN"

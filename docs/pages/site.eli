@@ -142,7 +142,7 @@
     (js-object
       "minimal" (js-object
                   "file" ".github/workflows/hoverstare.yml"
-                  "code" "name: HoverStare\non:\n  pull_request:\n    types: [opened, reopened, synchronize]\n  issue_comment:\n    types: [created]\n\npermissions:\n  contents: read\n  pull-requests: write\n  statuses: write\n\njobs:\n  hoverstare:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - uses: liuchong/hoverstare@v0.1.1\n        env:\n          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n          OPENAI_API_KEY: ${{ secrets.HOVERSTARE_LLM_KEY }}\n          OPENAI_BASE_URL: ${{ vars.HOVERSTARE_LLM_BASE_URL }}\n          HOVERSTARE_MODEL: ${{ vars.HOVERSTARE_MODEL }}"
+                  "code" "name: HoverStare\non:\n  pull_request:\n    types: [opened, reopened, synchronize]\n  issue_comment:\n    types: [created]\n\npermissions:\n  contents: read\n  pull-requests: write\n  statuses: write\n\njobs:\n  hoverstare:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - uses: liuchong/hoverstare@v0.1.2\n        env:\n          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n          OPENAI_API_KEY: ${{ secrets.HOVERSTARE_LLM_KEY }}\n          OPENAI_BASE_URL: ${{ vars.HOVERSTARE_LLM_BASE_URL }}\n          HOVERSTARE_MODEL: ${{ vars.HOVERSTARE_MODEL }}"
                   "note" "两分钟最小接入：零 hoverstare.toml，默认开启 3 路投票、独立 Verifier 与 fail-open 保护（analysis 异常不阻断 CI）。")
       "multi" (js-object
                 "file" ".github/hoverstare.toml"

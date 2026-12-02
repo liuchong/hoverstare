@@ -33,7 +33,7 @@
       <a class="brand" href="index.html" aria-current="page">
         <img src="pages/logo.svg" width="34" height="34" alt="HoverStare logo">
         <span>HoverStare</span>
-        <span class="brand-ver">v0.1.1</span>
+        <span class="brand-ver">v0.1.2</span>
       </a>
       <nav class="nav" aria-label="主导航">
         <a href="#why">核心理念</a>
@@ -274,7 +274,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: liuchong/hoverstare@v0.1.1
+      - uses: liuchong/hoverstare@v0.1.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           OPENAI_API_KEY: ${{ secrets.HOVERSTARE_LLM_KEY }}

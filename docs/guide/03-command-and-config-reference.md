@@ -189,7 +189,7 @@
 | `HOVERSTARE_SESSION_DIR` / `GITHUB_WORKSPACE` | 运行时 | 会话目录根路径 / 工作区路径 |
 | `GITHUB_TOKEN` / `GH_PAT` / `GITHUB_API_URL` | GitHub API | API 评论身份令牌、解决线程/Push PAT、GitHub Enterprise API 根地址 |
 | `PORT` / `HOVERSTARE_APP_ID` / `HOVERSTARE_APP_PRIVATE_KEY_PATH` / `HOVERSTARE_WEBHOOK_SECRET` / `HOVERSTARE_SERVE_MAX_JOBS` | Serve 模式 | Webhook 服务端口、GitHub App ID、私钥路径、验签密钥与并发作业数（默认 `4`） |
-| `action.yml` inputs: `version`, `app_id`, `app_private_key`, `gh_pat` | GitHub Action | 指定下载 release 版本（默认 `v0.1.1`）、可选品牌 App ID/私钥与写入 PAT |
+| `action.yml` inputs: `version`, `app_id`, `app_private_key`, `gh_pat` | GitHub Action | 指定下载 release 版本（默认 `v0.1.2`）、可选品牌 App ID/私钥与写入 PAT |
 
 ---
 
